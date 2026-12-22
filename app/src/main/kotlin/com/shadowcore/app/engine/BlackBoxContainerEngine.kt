@@ -2,6 +2,7 @@ package com.shadowcore.app.engine
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -10,33 +11,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Real implementation of [ContainerEngine] backed by BlackBoxCore.
+ * [ContainerEngine] implementation backed by BlackBoxCore (via reflection until
+ * the typed `BCore` AAR adapter is wired in Phase B).
  *
- * Uses reflection to interact with the BlackBox virtual engine so that the app
- * compiles even when the BCore AAR is not present. At runtime, [isAvailable]
- * checks whether BlackBoxCore is on the classpath before any API call.
- *
- * ## BlackBox API Surface (via reflection)
- * - `BlackBoxCore.get()` → singleton accessor
- * - `installPackageAsUser(File, int)` → install APK into virtual env
- * - `uninstallPackageAsUser(String, int)` → remove from virtual env
- * - `launchApk(String, int)` → launch an installed app
- * - `getInstalledApplications(int, int)` → list installed apps
- * - `getInstalledPackages(int, int)` → list installed packages
- * - `isInstalled(String, int)` → check if package is installed
- * - `killProcess(String, int)` → kill a virtualized app process
- *
- * ## User IDs
- * BlackBox supports multiple "virtual users" (like Android's multi-user).
- * We use userId=0 for the default container. Future: map each VE profile
- * to a different userId for true isolation.
- *
- * @property context Application context for package manager lookups
+ * Maps each ShadowCore `veId` to a persistent, unique BlackBox `userId` so
+ * separate virtual environments remain isolated from one another.
  */
 @Singleton
 class BlackBoxContainerEngine @Inject constructor(
@@ -46,12 +32,8 @@ class BlackBoxContainerEngine @Inject constructor(
     companion object {
         private const val TAG = "BlackBoxEngine"
         private const val BLACKBOX_CORE_CLASS = "top.niunaijun.blackbox.BlackBoxCore"
-        private const val DEFAULT_USER_ID = 0
+        private const val USER_MAP_FILE = "blackbox_user_map.json"
 
-        /**
-         * Checks whether the BlackBox SDK is available on the classpath.
-         * Call this before constructing the engine or using any API.
-         */
         fun isAvailable(): Boolean {
             return try {
                 Class.forName(BLACKBOX_CORE_CLASS)
@@ -62,7 +44,9 @@ class BlackBoxContainerEngine @Inject constructor(
         }
     }
 
-    /** Cached reflection reference to `BlackBoxCore.get()` result. */
+    override val engineName: String = "BlackBox Native Virtualization"
+    override val isRealVirtualization: Boolean = true
+
     private val coreInstance: Any? by lazy {
         try {
             val coreClass = Class.forName(BLACKBOX_CORE_CLASS)
@@ -74,28 +58,30 @@ class BlackBoxContainerEngine @Inject constructor(
         }
     }
 
-    /** Tracks which containers we consider "booted". */
-    private val bootedContainers = mutableSetOf<String>()
+    private val bootedContainers = ConcurrentHashMap.newKeySet<String>()
+    private val userMapLock = Any()
+    private val userMapFile: File by lazy { File(context.filesDir, USER_MAP_FILE) }
 
     override fun boot(veId: String, imagePath: String): Flow<BootEvent> = flow {
-        Log.i(TAG, "Booting container $veId (BlackBox engine)")
+        Log.i(TAG, "Booting container $veId (BlackBox engine, userId=${getOrAssignUserId(veId)})")
 
         if (coreInstance == null) {
-            emit(BootEvent.Error("BlackBox SDK not available. Install the BCore AAR."))
+            emit(BootEvent.Error("BlackBox SDK not available. Link the BCore AAR first."))
             return@flow
         }
 
         try {
             emit(BootEvent.Initializing)
-            delay(300)
+            delay(250)
 
             emit(BootEvent.LoadingFramework)
-            // BlackBox loads frameworks lazily — the engine is already initialized
-            // in Application.attachBaseContext(). This is just a progress signal.
-            delay(400)
+            // BlackBox hooks are installed during Application.attachBaseContext().
+            delay(300)
 
             emit(BootEvent.StartingServices)
-            delay(300)
+            // Ensure virtual user exists if supported by this BlackBox fork
+            getOrAssignUserId(veId)
+            delay(250)
 
             bootedContainers.add(veId)
             emit(BootEvent.Ready)
@@ -104,26 +90,25 @@ class BlackBoxContainerEngine @Inject constructor(
             Log.e(TAG, "Boot failed for container $veId", e)
             emit(BootEvent.Error("Boot failed: ${e.message}", e))
         }
-    }.flowOn(Dispatchers.Main)
+    }.flowOn(Dispatchers.IO)
 
     override suspend fun stop(veId: String) {
-        Log.i(TAG, "Stopping container $veId")
+        val userId = getOrAssignUserId(veId)
+        Log.i(TAG, "Stopping container $veId (userId=$userId)")
         withContext(Dispatchers.IO) {
             try {
-                // Kill all running processes for this container's apps
                 val apps = listInstalledApps(veId)
                 apps.forEach { app ->
-                    invokeVoid("killProcess", app.packageName, DEFAULT_USER_ID)
+                    invokeVoid("killProcess", app.packageName, userId)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error killing processes during stop", e)
+                Log.e(TAG, "Error killing processes during stop for $veId", e)
             }
         }
         bootedContainers.remove(veId)
     }
 
-    override fun isRunning(veId: String): Boolean =
-        veId in bootedContainers
+    override fun isRunning(veId: String): Boolean = veId in bootedContainers
 
     override suspend fun installApp(veId: String, apkPath: String): Result<String> =
         withContext(Dispatchers.IO) {
@@ -135,32 +120,28 @@ class BlackBoxContainerEngine @Inject constructor(
                     )
                 }
 
-                Log.i(TAG, "Installing APK: $apkPath into container $veId")
+                val userId = getOrAssignUserId(veId)
+                Log.i(TAG, "Installing APK: $apkPath into container $veId (userId=$userId)")
 
-                // BlackBoxCore.get().installPackageAsUser(File, int)
-                val result = invoke("installPackageAsUser",
+                val result = invoke(
+                    "installPackageAsUser",
                     arrayOf(File::class.java, Int::class.javaPrimitiveType!!),
-                    apkFile, DEFAULT_USER_ID
-                )
+                    apkFile, userId
+                ) ?: return@withContext Result.failure(Exception("BlackBoxCore returned null"))
 
-                if (result != null) {
-                    // The result object has `success` boolean and `packageName` string
-                    val successField = result.javaClass.getField("success")
-                    val success = successField.getBoolean(result)
+                val successField = result.javaClass.getField("success")
+                val success = successField.getBoolean(result)
 
-                    if (success) {
-                        val pkgField = result.javaClass.getField("packageName")
-                        val packageName = pkgField.get(result) as? String ?: "unknown"
-                        Log.i(TAG, "Installed successfully: $packageName")
-                        Result.success(packageName)
-                    } else {
-                        val msgField = result.javaClass.getField("msg")
-                        val msg = msgField.get(result) as? String ?: "Unknown error"
-                        Log.e(TAG, "Install failed: $msg")
-                        Result.failure(Exception("Install failed: $msg"))
-                    }
+                if (success) {
+                    val pkgField = result.javaClass.getField("packageName")
+                    val packageName = pkgField.get(result) as? String ?: "unknown"
+                    Log.i(TAG, "Installed successfully: $packageName (userId=$userId)")
+                    Result.success(packageName)
                 } else {
-                    Result.failure(Exception("BlackBoxCore returned null"))
+                    val msgField = result.javaClass.getField("msg")
+                    val msg = msgField.get(result) as? String ?: "Unknown error"
+                    Log.e(TAG, "Install failed: $msg")
+                    Result.failure(Exception("Install failed: $msg"))
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Install exception", e)
@@ -171,10 +152,12 @@ class BlackBoxContainerEngine @Inject constructor(
     override suspend fun uninstallApp(veId: String, packageName: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
-                Log.i(TAG, "Uninstalling $packageName from container $veId")
-                invokeVoid("uninstallPackageAsUser",
+                val userId = getOrAssignUserId(veId)
+                Log.i(TAG, "Uninstalling $packageName from container $veId (userId=$userId)")
+                invokeVoid(
+                    "uninstallPackageAsUser",
                     arrayOf(String::class.java, Int::class.javaPrimitiveType!!),
-                    packageName, DEFAULT_USER_ID
+                    packageName, userId
                 )
                 Result.success(Unit)
             } catch (e: Exception) {
@@ -186,28 +169,22 @@ class BlackBoxContainerEngine @Inject constructor(
     override suspend fun listInstalledApps(veId: String): List<InstalledApp> =
         withContext(Dispatchers.IO) {
             try {
-                // BlackBoxCore.get().getInstalledApplications(int flags, int userId)
+                val userId = getOrAssignUserId(veId)
                 @Suppress("UNCHECKED_CAST")
                 val appInfoList = invoke(
                     "getInstalledApplications",
                     arrayOf(Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!),
-                    0, DEFAULT_USER_ID
+                    0, userId
                 ) as? List<ApplicationInfo> ?: emptyList()
 
                 appInfoList.map { info ->
+                    val versionName = fetchVersionName(info.packageName, userId)
                     InstalledApp(
                         packageName = info.packageName,
-                        appName = try {
-                            info.loadLabel(context.packageManager).toString()
-                        } catch (_: Exception) {
-                            info.packageName
-                        },
-                        icon = try {
-                            info.loadIcon(context.packageManager)
-                        } catch (_: Exception) {
-                            null
-                        },
-                        versionName = "",
+                        appName = runCatching { info.loadLabel(context.packageManager).toString() }
+                            .getOrDefault(info.packageName),
+                        icon = runCatching { info.loadIcon(context.packageManager) }.getOrNull(),
+                        versionName = versionName,
                     )
                 }
             } catch (e: Exception) {
@@ -216,57 +193,118 @@ class BlackBoxContainerEngine @Inject constructor(
             }
         }
 
-    /**
-     * Launches an installed app inside the virtual environment.
-     *
-     * This is called from the ContainerScreen when the user taps an app icon.
-     * It invokes `BlackBoxCore.get().launchApk(packageName, userId)`.
-     *
-     * @param packageName The package to launch
-     * @return true if launch succeeded
-     */
-    fun launchApp(packageName: String): Boolean {
+    override suspend fun launchApp(veId: String, packageName: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val userId = getOrAssignUserId(veId)
+                Log.i(TAG, "Launching app: $packageName (userId=$userId)")
+                val result = invoke(
+                    "launchApk",
+                    arrayOf(String::class.java, Int::class.javaPrimitiveType!!),
+                    packageName, userId
+                )
+                val launched = when (result) {
+                    is Boolean -> result
+                    null -> false
+                    else -> true
+                }
+                if (launched) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(IllegalStateException("BlackBox failed to launch $packageName"))
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "launchApp failed for $packageName", e)
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun deleteContainerData(veId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val userId = getAssignedUserId(veId) ?: return@runCatching Unit
+                runCatching {
+                    invokeVoid(
+                        "deleteUser",
+                        arrayOf(Int::class.javaPrimitiveType!!),
+                        userId
+                    )
+                }
+                removeUserMapping(veId)
+                bootedContainers.remove(veId)
+                Unit
+            }
+        }
+
+    fun isInstalled(veId: String, packageName: String): Boolean {
         return try {
-            Log.i(TAG, "Launching app: $packageName")
-            val result = invoke(
-                "launchApk",
+            val userId = getOrAssignUserId(veId)
+            invoke(
+                "isInstalled",
                 arrayOf(String::class.java, Int::class.javaPrimitiveType!!),
-                packageName, DEFAULT_USER_ID
-            )
-            // launchApk returns an Intent or boolean depending on version
-            result != null
-        } catch (e: Exception) {
-            Log.e(TAG, "launchApp failed for $packageName", e)
+                packageName, userId
+            ) as? Boolean ?: false
+        } catch (_: Exception) {
             false
         }
     }
 
-    /**
-     * Checks whether a specific package is installed in the virtual environment.
-     */
-    fun isInstalled(packageName: String): Boolean {
-        return try {
-            val result = invoke(
-                "isInstalled",
-                arrayOf(String::class.java, Int::class.javaPrimitiveType!!),
-                packageName, DEFAULT_USER_ID
-            ) as? Boolean ?: false
-            result
-        } catch (e: Exception) {
-            false
+    // ── Per-VE userId persistence ─────────────────────────────────────────
+
+    private fun getAssignedUserId(veId: String): Int? = synchronized(userMapLock) {
+        val map = loadUserMap()
+        if (map.has(veId)) map.getInt(veId) else null
+    }
+
+    private fun getOrAssignUserId(veId: String): Int = synchronized(userMapLock) {
+        val map = loadUserMap()
+        if (map.has(veId)) {
+            return map.getInt(veId)
         }
+        val usedIds = buildSet {
+            val keys = map.keys()
+            while (keys.hasNext()) {
+                add(map.getInt(keys.next()))
+            }
+        }
+        var candidate = 0
+        while (candidate in usedIds) candidate++
+        map.put(veId, candidate)
+        saveUserMap(map)
+        candidate
+    }
+
+    private fun removeUserMapping(veId: String) = synchronized(userMapLock) {
+        val map = loadUserMap()
+        if (map.has(veId)) {
+            map.remove(veId)
+            saveUserMap(map)
+        }
+    }
+
+    private fun loadUserMap(): JSONObject {
+        if (!userMapFile.exists()) return JSONObject()
+        return runCatching { JSONObject(userMapFile.readText()) }.getOrDefault(JSONObject())
+    }
+
+    private fun saveUserMap(map: JSONObject) {
+        userMapFile.parentFile?.mkdirs()
+        userMapFile.writeText(map.toString())
     }
 
     // ── Reflection helpers ────────────────────────────────────────────────
 
-    /**
-     * Invokes a method on the BlackBoxCore instance via reflection.
-     *
-     * @param methodName Name of the method to call
-     * @param paramTypes Parameter types for method lookup
-     * @param args Actual arguments to pass
-     * @return The method's return value, or null
-     */
+    private fun fetchVersionName(packageName: String, userId: Int): String {
+        return runCatching {
+            val pkgInfo = invoke(
+                "getPackageInfo",
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!),
+                packageName, 0, userId
+            ) as? PackageInfo
+            pkgInfo?.versionName.orEmpty()
+        }.getOrDefault("")
+    }
+
     private fun invoke(
         methodName: String,
         paramTypes: Array<Class<*>> = emptyArray(),
@@ -277,9 +315,6 @@ class BlackBoxContainerEngine @Inject constructor(
         return method.invoke(core, *args)
     }
 
-    /**
-     * Invokes a void method on the BlackBoxCore instance.
-     */
     private fun invokeVoid(
         methodName: String,
         paramTypes: Array<Class<*>> = emptyArray(),
@@ -288,9 +323,6 @@ class BlackBoxContainerEngine @Inject constructor(
         invoke(methodName, paramTypes, *args)
     }
 
-    /**
-     * Convenience overload for methods with (String, int) signature.
-     */
     private fun invokeVoid(methodName: String, stringArg: String, intArg: Int) {
         invokeVoid(
             methodName,
