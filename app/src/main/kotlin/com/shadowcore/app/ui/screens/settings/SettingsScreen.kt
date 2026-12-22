@@ -1,20 +1,24 @@
 package com.shadowcore.app.ui.screens.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shadowcore.app.domain.model.CapabilityTier
@@ -24,9 +28,13 @@ import com.shadowcore.app.ui.theme.*
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onNavigateToPremium: () -> Unit = {},
+    onNavigateToActivation: () -> Unit = {},
+    onNavigateToImageManager: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -46,6 +54,11 @@ fun SettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                     }
                 },
+                actions = {
+                    IconButton(onClick = viewModel::refreshDiagnostics) {
+                        Icon(Icons.Rounded.Refresh, "Refresh diagnostics")
+                    }
+                },
             )
         },
     ) { padding ->
@@ -57,21 +70,78 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Engine Architecture
+            // Virtualization Engine & Full-OS Runtime Readiness
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Virtualization Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Full-OS Runtime Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     HorizontalDivider()
 
-                    SettingInfoRow("Active Backend", state.engineName, MaterialTheme.colorScheme.primary)
-                    SettingInfoRow("BlackBox Core", if (state.isBlackBoxAvailable) "✓ Linked" else "○ Sandbox Fallback")
-                    SettingInfoRow("Hardware Mode", if (state.capabilityReport?.hasAvf == true) "AVF Supported" else "Standard Isolation")
+                    SettingInfoRow("Active Backend", state.engineName, if (state.isRealVirtualization) VeRunning else VePaused)
+                    SettingInfoRow("Execution Mode", if (state.isRealVirtualization) "Real Virtualization" else "Preview / Sandbox Only")
+
+                    state.readinessReport?.let { readiness ->
+                        SettingInfoRow("Status", readiness.summaryLabel)
+                        SettingInfoRow("ABIs", readiness.supportedAbis.joinToString())
+                        SettingInfoRow("AVF Binary", if (readiness.hasAvfBinary) "✓ Present" else "✗ Missing")
+                        SettingInfoRow("MANAGE_VM Perm", if (readiness.hasManageVmPermission) "✓ Granted" else "✗ Not granted")
+                        SettingInfoRow("/dev/kvm", if (readiness.hasKvmDevice) "✓ Readable" else "✗ Blocked/absent")
+                        SettingInfoRow("/dev/gunyah", if (readiness.hasGunyahDevice) "✓ Readable" else "✗ Blocked/absent")
+                        SettingInfoRow("/dev/binder", if (readiness.hasBinderDevice) "✓ Present" else "✗ Absent")
+                        SettingInfoRow("Guest Runtimes", if (readiness.guestRuntimeBinaries.isEmpty()) "None bundled" else readiness.guestRuntimeBinaries.joinToString())
+                        SettingInfoRow("Ready ROMs", "${readiness.readyImageVersions.size} installed")
+
+                        if (readiness.blockers.isNotEmpty()) {
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            Text("Remaining Blockers", style = MaterialTheme.typography.labelLarge, color = VePaused)
+                            readiness.blockers.forEach { blocker ->
+                                Text("• $blocker", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        if (readiness.hasAvfService && !readiness.hasManageVmPermission) {
+                            Spacer(Modifier.height(4.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        state.adbGrantCommand,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("ADB command", state.adbGrantCommand))
+                                            viewModel.notifyCopied("ADB command")
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, "Copy ADB command", Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onNavigateToActivation, modifier = Modifier.weight(1f)) {
+                            Text("Shizuku")
+                        }
+                        OutlinedButton(onClick = onNavigateToImageManager, modifier = Modifier.weight(1f)) {
+                            Text("Guest ROMs")
+                        }
+                    }
                 }
             }
 
@@ -79,12 +149,9 @@ fun SettingsScreen(
             state.capabilityReport?.let { report ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.secondary)
-                            Text("Device Capability", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Device Hardware", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         HorizontalDivider()
 
@@ -98,10 +165,8 @@ fun SettingsScreen(
                         SettingInfoRow("Tier", report.tier.displayName, tierColor)
                         SettingInfoRow("Device", report.deviceModel)
                         SettingInfoRow("Android API", "${report.androidVersion}")
-                        SettingInfoRow("KVM", if (report.hasKvm) "✓ Available" else "✗ Not available")
-                        SettingInfoRow("AVF", if (report.hasAvf) "✓ Available" else "✗ Not available")
-                        SettingInfoRow("GPU Passthrough", if (report.hasGpuPassthrough) "✓ Available" else "✗ Not available")
                         SettingInfoRow("RAM", "${report.availableRamMb}MB / ${report.totalRamMb}MB")
+                        SettingInfoRow("Free Storage", "%.1f GB".format(report.availableStorageMb / 1024f))
                     }
                 }
             }
@@ -109,58 +174,30 @@ fun SettingsScreen(
             // Storage & Maintenance
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.CleaningServices, null, tint = Color(0xFFFFB74D))
-                        Text("Storage & Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.CleaningServices, null, tint = VePaused)
+                        Text("Storage & Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     HorizontalDivider()
-
                     SettingInfoRow("Temporary Cache", state.cacheSizeMb)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.clearCache() },
-                        ) {
-                            Text("Clear Cache")
-                        }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(onClick = viewModel::clearCache) { Text("Clear Cache") }
                     }
                 }
             }
 
-            // Appearance — Theme Mode
+            // Appearance
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                    val options = listOf(
-                        0 to "Auto (System)",
-                        1 to "Light",
-                        2 to "Dark",
-                    )
-
-                    options.forEach { (mode, label) ->
+                    listOf(0 to "Auto (System)", 1 to "Light", 2 to "Dark").forEach { (mode, label) ->
                         Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(
-                                selected = state.themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                            )
-                            Text(
-                                text = label,
-                                modifier = Modifier.padding(start = 8.dp),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
+                            RadioButton(selected = state.themeMode == mode, onClick = { viewModel.setThemeMode(mode) })
+                            Text(label, modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -169,18 +206,21 @@ fun SettingsScreen(
             // About
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     HorizontalDivider()
                     SettingInfoRow("Version", state.appVersion)
                     Text(
-                        "ShadowCore — Virtual Android. Real Power.\nZero ads. Zero tracking. Zero interruptions.",
+                        "ShadowCore — Full-OS Android Virtualization Manager.\nZero ads. Zero tracking. Open architecture.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = onNavigateToPremium) {
+                        Text("Optional Supporter Unlock (Play Billing)")
+                    }
                 }
             }
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
