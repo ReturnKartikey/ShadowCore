@@ -48,5 +48,6 @@ enum class AndroidVersion(
         downloadUrl = "",
     );
 
+    val versionNumber: String get() = displayName.removePrefix("Android ")
     val fullDisplayName: String get() = "$displayName $codeName"
 }
