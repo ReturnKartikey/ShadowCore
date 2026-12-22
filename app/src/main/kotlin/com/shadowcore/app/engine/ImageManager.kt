@@ -1,111 +1,90 @@
 package com.shadowcore.app.engine
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
-import java.util.zip.GZIPInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages downloading, verifying, extracting, and deleting system images.
- *
- * System images are stored under `{app_internal}/images/{version}/`.
- * The download pipeline is:
- * 1. Check if the image is already downloaded (by version directory presence)
- * 2. Download the tar.gz archive from Firebase Storage
- * 3. Verify the SHA-256 hash against the expected value
- * 4. Extract the archive contents to the version directory
- * 5. Clean up the temporary archive file
- *
- * Progress is emitted as [ImageDownloadProgress] via [Flow].
- *
- * @property context Application context for accessing internal storage
+ * Manages downloading, importing, verifying, extracting, inspecting, and deleting
+ * guest Android OS system images under `{app_internal}/images/{version}/`.
  */
 @Singleton
 class ImageManager @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) {
     companion object {
         private const val TAG = "ImageManager"
         private const val IMAGES_DIR = "images"
         private const val ARCHIVE_SUFFIX = "-system.tar.gz"
-        private const val BUFFER_SIZE = 8 * 1024 // 8 KB
+        private const val BUFFER_SIZE = 16 * 1024
         private const val READY_MARKER = ".ready"
+        private const val MAX_REDIRECTS = 5
     }
 
-    /** Root directory for all system images. */
-    private val imageDir = File(context.filesDir, IMAGES_DIR)
+    private val imageDir = File(context.filesDir, IMAGES_DIR).apply { mkdirs() }
 
-    init {
-        if (!imageDir.exists()) {
-            imageDir.mkdirs()
-        }
-    }
-
-    /**
-     * Downloads, verifies, and extracts a system image.
-     *
-     * Emits [ImageDownloadProgress] events through the returned [Flow].
-     * The flow completes when the image is fully ready, or emits an
-     * [ImageStatus.ERROR] if anything goes wrong.
-     *
-     * If the image is already downloaded and ready, emits a single
-     * [ImageStatus.READY] event immediately.
-     *
-     * @param image The [SystemImage] metadata to download
-     * @return Flow of progress events
-     */
     fun downloadImage(image: SystemImage): Flow<ImageDownloadProgress> = flow {
         val version = image.version
         val versionDir = File(imageDir, version)
 
-        // ── Already ready? ────────────────────────────────────────────
         if (isImageReady(version)) {
             Log.i(TAG, "Image $version is already ready at ${versionDir.absolutePath}")
             emit(ImageDownloadProgress(version, ImageStatus.READY))
             return@flow
         }
 
-        val archiveFile = File(imageDir, "$version$ARCHIVE_SUFFIX")
+        val archiveFile = File(imageDir, "$version$ARCHIVE_SUFFIX.part")
+        var connection: HttpURLConnection? = null
 
         try {
-            // ── Download ──────────────────────────────────────────────
-            emit(ImageDownloadProgress(version, ImageStatus.DOWNLOADING))
-            Log.i(TAG, "Starting download of image $version from ${image.downloadUrl}")
-
-            val url = URL(image.downloadUrl)
-            val connection = url.openConnection() as HttpURLConnection
-            connection.connectTimeout = 30_000
-            connection.readTimeout = 30_000
-            connection.connect()
-
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+            if (image.downloadUrl.isBlank() || image.sha256.isBlank()) {
                 throw ImageDownloadException(
-                    "HTTP ${connection.responseCode}: ${connection.responseMessage}"
+                    "System image ${image.displayName} is not published yet. Use \"Import Local ROM\" to load a rootfs archive or .img file."
                 )
             }
 
-            val totalBytes = connection.contentLengthLong
-            var downloadedBytes = 0L
+            require(image.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                "Only HTTPS image URLs are allowed."
+            }
+
+            emit(ImageDownloadProgress(version, ImageStatus.DOWNLOADING))
+            Log.i(TAG, "Starting download of image $version from ${image.downloadUrl}")
+
+            val existingBytes = if (archiveFile.exists()) archiveFile.length() else 0L
+            connection = openFollowingRedirects(image.downloadUrl, existingBytes)
+
+            val responseCode = connection.responseCode
+            val isResume = responseCode == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+            if (responseCode != HttpURLConnection.HTTP_OK && !isResume) {
+                throw ImageDownloadException("HTTP $responseCode: ${connection.responseMessage}")
+            }
+
+            val startOffset = if (isResume) existingBytes else 0L
+            val contentLength = connection.contentLengthLong
+            val totalBytes = if (contentLength > 0L) startOffset + contentLength else -1L
+            var downloadedBytes = startOffset
 
             connection.inputStream.buffered(BUFFER_SIZE).use { input ->
-                FileOutputStream(archiveFile).use { output ->
+                FileOutputStream(archiveFile, isResume).use { output ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     var bytesRead: Int
                     while (input.read(buffer).also { bytesRead = it } != -1) {
+                        currentCoroutineContext().ensureActive()
                         output.write(buffer, 0, bytesRead)
                         downloadedBytes += bytesRead
                         emit(
@@ -113,7 +92,7 @@ class ImageManager @Inject constructor(
                                 version = version,
                                 status = ImageStatus.DOWNLOADING,
                                 downloadedBytes = downloadedBytes,
-                                totalBytes = totalBytes,
+                                totalBytes = totalBytes.coerceAtLeast(0L),
                             )
                         )
                     }
@@ -125,42 +104,37 @@ class ImageManager @Inject constructor(
                     version = version,
                     status = ImageStatus.DOWNLOADED,
                     downloadedBytes = downloadedBytes,
-                    totalBytes = totalBytes,
+                    totalBytes = totalBytes.coerceAtLeast(0L),
                 )
             )
-            Log.i(TAG, "Download complete: ${archiveFile.length()} bytes")
 
-            // ── Verify SHA-256 ────────────────────────────────────────
-            Log.i(TAG, "Verifying SHA-256 for image $version")
-            val actualHash = computeSha256(archiveFile)
+            currentCoroutineContext().ensureActive()
+            val actualHash = TarGzExtractor.computeSha256(archiveFile)
             if (!actualHash.equals(image.sha256, ignoreCase = true)) {
                 archiveFile.delete()
                 throw ImageVerificationException(
                     "SHA-256 mismatch: expected=${image.sha256}, actual=$actualHash"
                 )
             }
-            Log.i(TAG, "SHA-256 verified successfully")
 
-            // ── Extract ───────────────────────────────────────────────
             emit(ImageDownloadProgress(version, ImageStatus.EXTRACTING))
-            Log.i(TAG, "Extracting archive to ${versionDir.absolutePath}")
+            replaceDirectoryAtomically(versionDir) { stagingDir ->
+                val skipped = TarGzExtractor.extractTarGz(archiveFile, stagingDir)
+                if (skipped.isNotEmpty()) {
+                    Log.w(TAG, "Skipped unsafe tar entries: $skipped")
+                }
+                File(stagingDir, READY_MARKER).createNewFile()
+            }
 
-            versionDir.mkdirs()
-            extractTarGz(archiveFile, versionDir)
-
-            // Write ready marker
-            File(versionDir, READY_MARKER).createNewFile()
-
-            // Clean up archive
             archiveFile.delete()
-            Log.i(TAG, "Extraction complete, archive cleaned up")
-
             emit(ImageDownloadProgress(version, ImageStatus.READY))
-
+        } catch (e: CancellationException) {
+            Log.i(TAG, "Download cancelled for image $version")
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to download/extract image $version", e)
-            // Clean up partial downloads
             archiveFile.delete()
+            File(imageDir, "$version.staging").deleteRecursively()
             emit(
                 ImageDownloadProgress(
                     version = version,
@@ -168,53 +142,88 @@ class ImageManager @Inject constructor(
                     errorMessage = e.message ?: "Unknown error",
                 )
             )
+        } finally {
+            connection?.disconnect()
         }
     }.flowOn(Dispatchers.IO)
 
-    /**
-     * Checks whether a system image version is fully extracted and ready to use.
-     *
-     * @param version The Android version string (e.g., "15")
-     * @return `true` if the image directory exists and contains the ready marker
-     */
+    suspend fun importLocalImage(
+        version: String,
+        uri: Uri,
+        fileNameHint: String? = null,
+    ): Result<RootfsInspection> = withContext(Dispatchers.IO) {
+        runCatching {
+            val lowerName = fileNameHint.orEmpty().lowercase()
+            val isArchive = lowerName.endsWith(".tar.gz") || lowerName.endsWith(".tgz")
+            val isRawImage = lowerName.endsWith(".img") || lowerName.endsWith(".qcow2")
+            val tempFile = File(context.cacheDir, "import_${version}_${System.currentTimeMillis()}.tmp")
+
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, BUFFER_SIZE)
+                    }
+                } ?: throw IllegalArgumentException("Could not open selected image file.")
+
+                require(tempFile.exists() && tempFile.length() > 0L) {
+                    "Selected image file is empty."
+                }
+
+                val versionDir = File(imageDir, version)
+                replaceDirectoryAtomically(versionDir) { stagingDir ->
+                    when {
+                        isArchive || TarGzExtractor.isGzipFile(tempFile) -> {
+                            val skipped = TarGzExtractor.extractTarGz(tempFile, stagingDir)
+                            if (skipped.isNotEmpty()) {
+                                Log.w(TAG, "Skipped unsafe tar entries during import: $skipped")
+                            }
+                        }
+                        isRawImage -> {
+                            val targetName = if (lowerName.endsWith(".qcow2")) "rootfs.qcow2" else "system.img"
+                            tempFile.copyTo(File(stagingDir, targetName), overwrite = true)
+                        }
+                        else -> {
+                            throw IllegalArgumentException(
+                                "Unsupported image format. Select a .tar.gz/.tgz rootfs archive or .img/.qcow2 disk image."
+                            )
+                        }
+                    }
+                    File(stagingDir, READY_MARKER).createNewFile()
+                }
+
+                RootfsValidator.inspect(versionDir)
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
     fun isImageReady(version: String): Boolean {
         val versionDir = File(imageDir, version)
         return versionDir.exists() && File(versionDir, READY_MARKER).exists()
     }
 
-    /**
-     * Returns the path to an extracted system image directory.
-     *
-     * @param version The Android version string
-     * @return The [File] pointing to the image directory, or `null` if not ready
-     */
     fun getImagePath(version: String): File? {
         val dir = File(imageDir, version)
         return if (isImageReady(version)) dir else null
     }
 
-    /**
-     * Deletes a downloaded/extracted system image and frees disk space.
-     *
-     * @param version The Android version string to delete
-     */
+    fun inspectImage(version: String): RootfsInspection =
+        RootfsValidator.inspect(File(imageDir, version))
+
+    fun getTotalUsedStorageBytes(): Long = RootfsValidator.calculateDirectorySizeBytes(imageDir)
+
+    fun getInstalledImageSizeBytes(version: String): Long =
+        RootfsValidator.calculateDirectorySizeBytes(File(imageDir, version))
+
     fun deleteImage(version: String) {
         val versionDir = File(imageDir, version)
-        if (versionDir.exists()) {
-            versionDir.deleteRecursively()
-            Log.i(TAG, "Deleted image $version from ${versionDir.absolutePath}")
-        }
-
-        // Also clean up any leftover archive
-        val archiveFile = File(imageDir, "$version$ARCHIVE_SUFFIX")
-        if (archiveFile.exists()) {
-            archiveFile.delete()
-        }
+        if (versionDir.exists()) versionDir.deleteRecursively()
+        File(imageDir, "$version.staging").deleteRecursively()
+        File(imageDir, "$version$ARCHIVE_SUFFIX").delete()
+        File(imageDir, "$version$ARCHIVE_SUFFIX.part").delete()
     }
 
-    /**
-     * Returns a list of version strings for all downloaded (ready) images.
-     */
     fun getDownloadedImages(): List<String> {
         if (!imageDir.exists()) return emptyList()
         return imageDir.listFiles()
@@ -223,161 +232,61 @@ class ImageManager @Inject constructor(
             ?: emptyList()
     }
 
-    /**
-     * Verifies the SHA-256 hash of a downloaded image archive.
-     *
-     * @param version The Android version string
-     * @param expectedSha256 Expected SHA-256 hex string
-     * @return `true` if the archive exists and its hash matches
-     */
     suspend fun verifyImage(version: String, expectedSha256: String): Boolean =
         withContext(Dispatchers.IO) {
             val archiveFile = File(imageDir, "$version$ARCHIVE_SUFFIX")
             if (!archiveFile.exists()) return@withContext false
-            val actualHash = computeSha256(archiveFile)
-            actualHash.equals(expectedSha256, ignoreCase = true)
+            TarGzExtractor.computeSha256(archiveFile).equals(expectedSha256, ignoreCase = true)
         }
 
-    // ── Private helpers ─────────────────────────────────────────────────
-
-    /**
-     * Extracts a tar.gz archive to the specified destination directory.
-     *
-     * Uses [GZIPInputStream] for decompression and a basic tar entry parser
-     * for extraction. This supports regular files and directories only.
-     */
-    private suspend fun extractTarGz(archive: File, destDir: File) =
-        withContext(Dispatchers.IO) {
-            GZIPInputStream(BufferedInputStream(FileInputStream(archive))).use { gzipIn ->
-                // Basic tar extraction — reads 512-byte tar headers
-                val headerBuffer = ByteArray(512)
-                while (true) {
-                    val headerBytesRead = readFully(gzipIn, headerBuffer)
-                    if (headerBytesRead < 512) break
-
-                    // Check for end-of-archive (two consecutive zero blocks)
-                    if (headerBuffer.all { it == 0.toByte() }) break
-
-                    // Parse file name (bytes 0–99)
-                    val fileName = String(headerBuffer, 0, 100)
-                        .trim('\u0000', ' ')
-                    if (fileName.isEmpty()) break
-
-                    // Parse file size (bytes 124–135, octal ASCII)
-                    val sizeStr = String(headerBuffer, 124, 12)
-                        .trim('\u0000', ' ')
-                    val fileSize = if (sizeStr.isNotEmpty()) {
-                        sizeStr.toLongOrNull(8) ?: 0L
-                    } else {
-                        0L
-                    }
-
-                    // Parse type flag (byte 156)
-                    val typeFlag = headerBuffer[156]
-
-                    val outFile = File(destDir, fileName)
-
-                    // Prevent path traversal attacks
-                    if (!outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
-                        Log.w(TAG, "Skipping entry with path traversal: $fileName")
-                        skipBytes(gzipIn, fileSize)
-                        continue
-                    }
-
-                    when (typeFlag.toInt().toChar()) {
-                        '5', '/' -> {
-                            // Directory entry
-                            outFile.mkdirs()
-                        }
-                        '0', '\u0000' -> {
-                            // Regular file
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos ->
-                                var remaining = fileSize
-                                val buf = ByteArray(BUFFER_SIZE)
-                                while (remaining > 0) {
-                                    val toRead = minOf(remaining, buf.size.toLong()).toInt()
-                                    val read = gzipIn.read(buf, 0, toRead)
-                                    if (read == -1) break
-                                    fos.write(buf, 0, read)
-                                    remaining -= read
-                                }
-                            }
-                            // Tar entries are padded to 512-byte boundaries
-                            val padding = (512 - (fileSize % 512)) % 512
-                            skipBytes(gzipIn, padding)
-                        }
-                        else -> {
-                            // Skip unsupported entry types (symlinks, etc.)
-                            skipBytes(gzipIn, fileSize)
-                        }
-                    }
+    private fun openFollowingRedirects(urlString: String, rangeStart: Long): HttpURLConnection {
+        var currentUrl = urlString
+        repeat(MAX_REDIRECTS) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 30_000
+                readTimeout = 30_000
+                if (rangeStart > 0L) setRequestProperty("Range", "bytes=$rangeStart-")
+                connect()
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw ImageDownloadException("Redirect missing Location header (HTTP $code)")
                 }
+                currentUrl = URL(URL(currentUrl), location).toString()
+                require(currentUrl.startsWith("https://", ignoreCase = true)) {
+                    "Refusing redirect to non-HTTPS URL: $currentUrl"
+                }
+            } else {
+                return conn
             }
         }
-
-    /**
-     * Reads exactly [buffer.size] bytes from [input], returning the count actually read.
-     */
-    private fun readFully(input: java.io.InputStream, buffer: ByteArray): Int {
-        var totalRead = 0
-        while (totalRead < buffer.size) {
-            val read = input.read(buffer, totalRead, buffer.size - totalRead)
-            if (read == -1) break
-            totalRead += read
-        }
-        return totalRead
+        throw ImageDownloadException("Too many HTTP redirects (>$MAX_REDIRECTS)")
     }
 
-    /**
-     * Skips [count] bytes in the input stream, accounting for tar padding.
-     */
-    private fun skipBytes(input: java.io.InputStream, count: Long) {
-        var remaining = count
-        val buf = ByteArray(BUFFER_SIZE)
-        while (remaining > 0) {
-            val toRead = minOf(remaining, buf.size.toLong()).toInt()
-            val read = input.read(buf, 0, toRead)
-            if (read == -1) break
-            remaining -= read
-        }
-        // Padding for the entry
-        val padding = (512 - (count % 512)) % 512
-        if (padding > 0 && count > 0) {
-            var padRemaining = padding
-            while (padRemaining > 0) {
-                val toRead = minOf(padRemaining, buf.size.toLong()).toInt()
-                val read = input.read(buf, 0, toRead)
-                if (read == -1) break
-                padRemaining -= read
+    private fun replaceDirectoryAtomically(targetDir: File, populate: (File) -> Unit) {
+        val stagingDir = File(targetDir.parentFile, "${targetDir.name}.staging")
+        if (stagingDir.exists()) stagingDir.deleteRecursively()
+        stagingDir.mkdirs()
+        try {
+            populate(stagingDir)
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            if (!stagingDir.renameTo(targetDir)) {
+                stagingDir.copyRecursively(targetDir, overwrite = true)
+                stagingDir.deleteRecursively()
             }
+        } catch (e: Exception) {
+            stagingDir.deleteRecursively()
+            throw e
         }
-    }
-
-    /**
-     * Computes the SHA-256 hash of a file as a lowercase hex string.
-     */
-    private fun computeSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { fis ->
-            val buffer = ByteArray(BUFFER_SIZE)
-            var bytesRead: Int
-            while (fis.read(buffer).also { bytesRead = it } != -1) {
-                digest.update(buffer, 0, bytesRead)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
 
-/**
- * Exception thrown when an image download fails due to an HTTP or network error.
- */
 class ImageDownloadException(message: String, cause: Throwable? = null) :
     RuntimeException(message, cause)
 
-/**
- * Exception thrown when the downloaded image fails SHA-256 verification.
- */
 class ImageVerificationException(message: String) :
     RuntimeException(message)
