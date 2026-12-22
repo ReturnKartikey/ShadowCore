@@ -1,13 +1,11 @@
 package com.shadowcore.app.ui.screens.imagemanager
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -16,24 +14,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shadowcore.app.engine.ImageStatus
-import com.shadowcore.app.engine.SystemImage
-
-private val NeonCyan = Color(0xFF00E5FF)
-private val NeonGreen = Color(0xFF00E676)
-private val NeonOrange = Color(0xFFFF9100)
-private val NeonRed = Color(0xFFFF5252)
-private val DeepSurface = Color(0xFF0D1117)
-private val CardSurface = Color(0xFF161B22)
-private val DimText = Color(0xFF8B949E)
+import com.shadowcore.app.ui.theme.VeDownloading
+import com.shadowcore.app.ui.theme.VeError
+import com.shadowcore.app.ui.theme.VePaused
+import com.shadowcore.app.ui.theme.VeRunning
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,17 +31,37 @@ fun ImageManagerScreen(
     viewModel: ImageManagerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var pendingImportVersion by remember { mutableStateOf<String?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val targetVersion = pendingImportVersion
+        pendingImportVersion = null
+        if (uri != null && targetVersion != null) {
+            viewModel.importLocalImage(targetVersion, uri)
+        }
+    }
+
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Long)
+            viewModel.clearMessage()
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("System Images", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Guest OS Images", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Download Android environments",
-                            color = DimText,
-                            fontSize = 12.sp,
+                            "Import local rootfs / .img or download published images",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
@@ -61,14 +70,8 @@ fun ImageManagerScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White,
-                ),
             )
         },
-        containerColor = DeepSurface,
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -76,9 +79,8 @@ fun ImageManagerScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
         ) {
-            // Storage info
             item {
                 StorageInfoCard(
                     usedMb = state.usedStorageMb,
@@ -87,15 +89,17 @@ fun ImageManagerScreen(
                 )
             }
 
-            // Image list
-            items(state.images, key = { it.image.version }) { imageState ->
+            items(state.images, key = { it.image.version }) { itemState ->
                 SystemImageCard(
-                    image = imageState.image,
-                    status = imageState.status,
-                    downloadProgress = imageState.downloadProgress,
-                    onDownload = { viewModel.downloadImage(imageState.image) },
-                    onDelete = { viewModel.deleteImage(imageState.image.version) },
-                    onCancel = { viewModel.cancelDownload(imageState.image.version) },
+                    item = itemState,
+                    isImporting = state.importingVersion == itemState.image.version,
+                    onDownload = { viewModel.downloadImage(itemState.image) },
+                    onImport = {
+                        pendingImportVersion = itemState.image.version
+                        importLauncher.launch(arrayOf("*/*"))
+                    },
+                    onDelete = { viewModel.deleteImage(itemState.image.version) },
+                    onCancel = { viewModel.cancelDownload(itemState.image.version) },
                 )
             }
         }
@@ -108,222 +112,188 @@ private fun StorageInfoCard(
     availableMb: Long,
     downloadedCount: Int,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(NeonCyan.copy(alpha = 0.08f), Color.Transparent)
-                )
-            )
-            .border(1.dp, NeonCyan.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
-            .padding(16.dp),
-    ) {
+    ElevatedCard(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
-                Text("Storage Used", color = DimText, fontSize = 11.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "${usedMb / 1024f}GB",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
+                    "LOCAL IMAGE STORAGE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "$downloadedCount ready • ${usedMb} MB used",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("Available", color = DimText, fontSize = 11.sp)
-                Text(
-                    "${availableMb / 1024f}GB",
-                    color = NeonGreen,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("Downloaded", color = DimText, fontSize = 11.sp)
-                Text(
-                    "$downloadedCount images",
-                    color = NeonCyan,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            Text(
+                "%.1f GB free".format(availableMb / 1024f),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }
 
 @Composable
 private fun SystemImageCard(
-    image: SystemImage,
-    status: ImageStatus,
-    downloadProgress: Float,
+    item: ImageItemState,
+    isImporting: Boolean,
     onDownload: () -> Unit,
+    onImport: () -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val borderColor = when (status) {
-        ImageStatus.READY -> NeonGreen.copy(alpha = 0.3f)
-        ImageStatus.DOWNLOADING, ImageStatus.EXTRACTING -> NeonOrange.copy(alpha = 0.3f)
-        ImageStatus.ERROR -> NeonRed.copy(alpha = 0.3f)
-        else -> Color.White.copy(alpha = 0.06f)
+    val image = item.image
+    val statusColor = when (item.status) {
+        ImageStatus.READY -> if (item.inspection?.isReadyForBoot == true) VeRunning else VePaused
+        ImageStatus.DOWNLOADING, ImageStatus.DOWNLOADED, ImageStatus.EXTRACTING -> VeDownloading
+        ImageStatus.ERROR -> VeError
+        ImageStatus.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = CardSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Version badge
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = getVersionColors(image.apiLevel)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        image.version,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                Spacer(Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        image.displayName,
-                        color = Color.White,
-                        fontSize = 16.sp,
+                        "${image.displayName} (${image.codeName})",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${image.codeName} • API ${image.apiLevel} • ${image.downloadSizeMb}MB",
-                        color = DimText,
-                        fontSize = 12.sp,
+                        "API ${image.apiLevel} • Est. ${image.downloadSizeMb} MB" +
+                            if (item.installedSizeMb > 0L) " • On disk: ${item.installedSizeMb} MB" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                // Status/Action
-                when (status) {
-                    ImageStatus.NOT_DOWNLOADED -> {
-                        FilledTonalButton(
-                            onClick = onDownload,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = NeonCyan.copy(alpha = 0.15f),
-                                contentColor = NeonCyan,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Download", fontSize = 12.sp)
-                        }
-                    }
-                    ImageStatus.DOWNLOADING, ImageStatus.EXTRACTING -> {
-                        IconButton(onClick = onCancel) {
-                            Icon(Icons.Rounded.Close, "Cancel", tint = NeonOrange)
-                        }
-                    }
-                    ImageStatus.READY -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                null,
-                                tint = NeonGreen,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Delete,
-                                    "Delete",
-                                    tint = NeonRed.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                    ImageStatus.ERROR -> {
-                        FilledTonalButton(
-                            onClick = onDownload,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = NeonRed.copy(alpha = 0.15f),
-                                contentColor = NeonRed,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Retry", fontSize = 12.sp)
-                        }
-                    }
-                    else -> {}
+                AssistChip(
+                    onClick = {},
+                    label = {
+                        Text(
+                            when {
+                                isImporting -> "Importing…"
+                                item.status == ImageStatus.READY && item.inspection?.isValidAndroidRootfs == true -> "Valid Rootfs"
+                                item.status == ImageStatus.READY && item.inspection?.isRawVmImage == true -> "Disk Image"
+                                item.status == ImageStatus.READY -> "Incomplete"
+                                item.status == ImageStatus.DOWNLOADING -> "Downloading"
+                                item.status == ImageStatus.EXTRACTING -> "Extracting"
+                                item.status == ImageStatus.ERROR -> "Error"
+                                item.isRemotePublished -> "Available"
+                                else -> "Local Only"
+                            },
+                            color = statusColor,
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                )
+            }
+
+            if (isImporting || item.status == ImageStatus.DOWNLOADING || item.status == ImageStatus.EXTRACTING) {
+                if (item.status == ImageStatus.DOWNLOADING && item.downloadProgress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { item.downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
 
-            // Download progress bar
-            AnimatedVisibility(
-                visible = status == ImageStatus.DOWNLOADING || status == ImageStatus.EXTRACTING,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                Column(modifier = Modifier.padding(top = 12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            if (status == ImageStatus.EXTRACTING) "Extracting..." else "Downloading...",
-                            color = NeonOrange,
-                            fontSize = 11.sp,
-                        )
-                        Text(
-                            "${(downloadProgress * 100).toInt()}%",
-                            color = NeonOrange,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { downloadProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = NeonOrange,
-                        trackColor = Color.White.copy(alpha = 0.06f),
+            item.errorMessage?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VeError,
+                )
+            }
+
+            item.inspection?.let { inspection ->
+                if (!inspection.isReadyForBoot && inspection.missingComponents.isNotEmpty()) {
+                    Text(
+                        text = "Missing: ${inspection.missingComponents.joinToString()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VePaused,
                     )
+                } else if (inspection.androidRelease != null) {
+                    Text(
+                        text = "Detected Android ${inspection.androidRelease} (API ${inspection.sdkLevel ?: "?"}) • ABI ${inspection.cpuAbi ?: "unknown"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VeRunning,
+                    )
+                }
+            }
+
+            if (!item.isRemotePublished && item.status == ImageStatus.NOT_DOWNLOADED) {
+                Text(
+                    text = "No official remote asset published yet. Import a local .tar.gz/.tgz rootfs or .img/.qcow2 disk image.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                when {
+                    item.status == ImageStatus.DOWNLOADING || item.status == ImageStatus.EXTRACTING -> {
+                        OutlinedButton(onClick = onCancel) {
+                            Icon(Icons.Rounded.Close, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cancel")
+                        }
+                    }
+                    item.status == ImageStatus.READY -> {
+                        OutlinedButton(onClick = onImport, enabled = !isImporting) {
+                            Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Replace")
+                        }
+                        TextButton(
+                            onClick = onDelete,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete")
+                        }
+                    }
+                    else -> {
+                        OutlinedButton(onClick = onImport, enabled = !isImporting) {
+                            Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import Local ROM")
+                        }
+                        if (item.isRemotePublished) {
+                            Button(onClick = onDownload, enabled = !isImporting) {
+                                Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Download")
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-}
-
-private fun getVersionColors(apiLevel: Int): List<Color> = when {
-    apiLevel >= 34 -> listOf(Color(0xFF7C4DFF), Color(0xFFB388FF))
-    apiLevel >= 33 -> listOf(Color(0xFF00897B), Color(0xFF4DB6AC))
-    apiLevel >= 30 -> listOf(Color(0xFF1A73E8), Color(0xFF4FC3F7))
-    apiLevel >= 28 -> listOf(Color(0xFFE91E63), Color(0xFFFF6090))
-    else -> listOf(Color(0xFFFF6D00), Color(0xFFFFAB40))
 }
