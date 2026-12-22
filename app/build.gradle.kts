@@ -124,6 +124,11 @@ dependencies {
 
     // Google Play Billing
     implementation(libs.billing.ktx)
+
+    // Unit Testing
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

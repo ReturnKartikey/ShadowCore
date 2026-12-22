@@ -17,6 +17,8 @@ datastore = "1.1.1"
 shizuku = "13.1.5"
 appcompat = "1.7.1"
 constraintlayout = "2.2.1"
+junit = "4.13.2"
+orgJson = "20240303"
 
 [libraries]
 # AndroidX Core
@@ -73,6 +75,11 @@ androidx-compose-ui-text-google-fonts = { group = "androidx.compose.ui", name = 
 # Shizuku (ADB-level permissions without root)
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+
+# Testing
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
