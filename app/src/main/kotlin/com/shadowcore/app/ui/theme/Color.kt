@@ -27,15 +27,6 @@ val VeStopped = Color(0xFF78909C)
 val VeError = Color(0xFFFF5252)
 val VeDownloading = Color(0xFF40C4FF)
 
-// Backward compat aliases (will be removed in next cleanup)
-@Deprecated("Use VeRunning", ReplaceWith("VeRunning")) val VmRunning = VeRunning
-@Deprecated("Use VeRunningDim", ReplaceWith("VeRunningDim")) val VmRunningDim = VeRunningDim
-@Deprecated("Use VePaused", ReplaceWith("VePaused")) val VmPaused = VePaused
-@Deprecated("Use VePausedDim", ReplaceWith("VePausedDim")) val VmPausedDim = VePausedDim
-@Deprecated("Use VeStopped", ReplaceWith("VeStopped")) val VmStopped = VeStopped
-@Deprecated("Use VeError", ReplaceWith("VeError")) val VmError = VeError
-@Deprecated("Use VeDownloading", ReplaceWith("VeDownloading")) val VmDownloading = VeDownloading
-
 // ── Capability Tier Colors ────────────────────────────────────────────
 val TierUnsupported = Color(0xFF616161)
 val TierContainer = Color(0xFF26A69A)
