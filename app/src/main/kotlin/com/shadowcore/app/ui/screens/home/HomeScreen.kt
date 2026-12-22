@@ -1,6 +1,8 @@
 package com.shadowcore.app.ui.screens.home
 
-import androidx.compose.animation.*
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,18 +12,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -32,6 +30,8 @@ import com.shadowcore.app.domain.model.CapabilityTier
 import com.shadowcore.app.domain.model.VeState
 import com.shadowcore.app.ui.components.VmCard
 import com.shadowcore.app.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,8 +45,28 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    // Snackbar for messages
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val json = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                if (!json.isNullOrBlank()) {
+                    viewModel.importProfilesJson(json)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshReadiness()
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let {
@@ -67,27 +87,32 @@ fun HomeScreen(
             LargeTopAppBar(
                 title = {
                     Column {
-                        Text("ShadowCore", fontWeight = FontWeight.Bold)
+                        Text("ShadowCore", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = state.capabilityTier.displayName,
+                            text = state.readiness?.summaryLabel ?: state.capabilityTier.displayName,
                             style = MaterialTheme.typography.labelMedium,
-                            color = when (state.capabilityTier) {
-                                CapabilityTier.TIER_0_UNSUPPORTED -> TierUnsupported
-                                CapabilityTier.TIER_1_CONTAINER -> TierContainer
-                                CapabilityTier.TIER_2_AVF -> TierAvf
-                                CapabilityTier.TIER_3_HARDWARE_ACCELERATED -> TierHardware
+                            color = when {
+                                state.isRealVirtualization -> VeRunning
+                                state.readiness?.hasAvfService == true -> TierAvf
+                                else -> when (state.capabilityTier) {
+                                    CapabilityTier.TIER_0_UNSUPPORTED -> TierUnsupported
+                                    CapabilityTier.TIER_1_CONTAINER -> TierContainer
+                                    CapabilityTier.TIER_2_AVF -> TierAvf
+                                    CapabilityTier.TIER_3_HARDWARE_ACCELERATED -> TierHardware
+                                }
                             },
                         )
                     }
                 },
                 actions = {
-                    // Activation button
-                    IconButton(onClick = onNavigateToActivation) {
-                        Icon(Icons.Rounded.Security, contentDescription = "Activate")
+                    IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = "Import profile JSON")
                     }
-                    // Image manager button
+                    IconButton(onClick = onNavigateToActivation) {
+                        Icon(Icons.Rounded.Security, contentDescription = "Activate Shizuku")
+                    }
                     IconButton(onClick = onNavigateToImageManager) {
-                        Icon(Icons.Rounded.Download, contentDescription = "System Images")
+                        Icon(Icons.Rounded.Download, contentDescription = "Guest OS Images")
                     }
                     IconButton(onClick = onNavigateToSettings) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings")
@@ -117,36 +142,56 @@ fun HomeScreen(
             }
         } else if (state.veProfiles.isEmpty()) {
             EmptyState(
-                capabilityTier = state.capabilityTier,
                 onCreateClick = onNavigateToCreate,
+                onImportRomClick = onNavigateToImageManager,
                 modifier = Modifier.fillMaxSize().padding(padding),
             )
         } else {
             val runningCount = state.veProfiles.count { it.state is VeState.Running }
+            val displayedProfiles = state.filteredProfiles
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Overview Dashboard Card
                 item {
                     OverviewDashboardCard(
                         totalCount = state.veProfiles.size,
                         runningCount = runningCount,
-                        tier = state.capabilityTier,
+                        readyRomCount = state.readiness?.readyImageVersions?.size ?: 0,
+                        isRealEngine = state.isRealVirtualization,
                     )
                 }
 
-                // Environment Cards
+                if (state.veProfiles.size > 1) {
+                    item {
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = viewModel::updateSearchQuery,
+                            placeholder = { Text("Search environments…") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                        Icon(Icons.Rounded.Close, "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
                 items(
-                    items = state.veProfiles,
+                    items = displayedProfiles,
                     key = { it.id },
                 ) { profile ->
                     VmCard(
                         profile = profile,
                         onClick = {
-                            // If running, go to container. Otherwise, go to detail.
                             if (profile.state is VeState.Running) {
                                 onNavigateToConsole(profile.id)
                             } else {
@@ -158,7 +203,6 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(),
                     )
                 }
-                // Bottom spacer for FAB
                 item { Spacer(modifier = Modifier.height(80.dp)) }
             }
         }
@@ -169,41 +213,39 @@ fun HomeScreen(
 private fun OverviewDashboardCard(
     totalCount: Int,
     runningCount: Int,
-    tier: CapabilityTier,
+    readyRomCount: Int,
+    isRealEngine: Boolean,
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "VIRTUAL ENVIRONMENTS",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     letterSpacing = 0.5.sp,
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "$totalCount Configured",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                Text(
+                    text = "$totalCount configured • $readyRomCount ROM(s) ready",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (isRealEngine) "Real execution backend active" else "Preview mode — see Settings for runtime blockers",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isRealEngine) VeRunning else VePaused,
+                )
             }
 
-            // Running badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -214,8 +256,7 @@ private fun OverviewDashboardCard(
                     )
                     .border(
                         1.dp,
-                        if (runningCount > 0) VeRunning.copy(alpha = 0.4f)
-                        else Color.Transparent,
+                        if (runningCount > 0) VeRunning.copy(alpha = 0.4f) else Color.Transparent,
                         RoundedCornerShape(20.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -228,10 +269,7 @@ private fun OverviewDashboardCard(
                         label = "p"
                     )
                     Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(VeRunning.copy(alpha = pulse.value))
+                        modifier = Modifier.size(8.dp).clip(CircleShape).background(VeRunning.copy(alpha = pulse.value))
                     )
                     Spacer(Modifier.width(6.dp))
                 }
@@ -248,8 +286,8 @@ private fun OverviewDashboardCard(
 
 @Composable
 private fun EmptyState(
-    capabilityTier: CapabilityTier,
     onCreateClick: () -> Unit,
+    onImportRomClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -260,31 +298,35 @@ private fun EmptyState(
         Icon(
             imageVector = Icons.Rounded.Memory,
             contentDescription = null,
-            modifier = Modifier.size(80.dp),
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+            modifier = Modifier.size(72.dp),
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
         )
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
             text = "No Virtual Environments Yet",
             style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = if (capabilityTier.isSupported)
-                "Create your first virtual environment to get started"
-            else
-                "Your device doesn't support virtualization, but you can explore the interface",
+            text = "Create an environment profile (Android 9, 11, 13, or 15) and import a guest rootfs or VM image to prepare it for boot.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(24.dp))
-        Button(onClick = onCreateClick) {
-            Icon(Icons.Rounded.Add, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("New Environment")
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onImportRomClick) {
+                Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Guest Images")
+            }
+            Button(onClick = onCreateClick) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Environment")
+            }
         }
     }
 }
