@@ -17,12 +17,13 @@ data class ActivationUiState(
     val wirelessDebuggingEnabled: Boolean = false,
     val shizukuInstalled: Boolean = false,
     val shizukuRunning: Boolean = false,
+    val shizukuPermissionGranted: Boolean = false,
     val activationState: ActivationState = ActivationState.NotStarted,
 )
 
 @HiltViewModel
 class ActivationViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
@@ -30,62 +31,50 @@ class ActivationViewModel @Inject constructor(
     val state: StateFlow<ActivationUiState> = _state.asStateFlow()
 
     init {
-        // Observe Shizuku state
         viewModelScope.launch {
             shizukuManager.activationState.collect { activation ->
                 _state.update { it.copy(activationState = activation) }
             }
         }
-
-        // Run initial checks
-        checkDeveloperOptions()
+        viewModelScope.launch {
+            shizukuManager.isShizukuAvailable.collect { available ->
+                _state.update { it.copy(shizukuRunning = available) }
+            }
+        }
+        viewModelScope.launch {
+            shizukuManager.isShizukuGranted.collect { granted ->
+                _state.update { it.copy(shizukuPermissionGranted = granted) }
+            }
+        }
+        refreshAll()
     }
 
-    fun checkDeveloperOptions() {
-        val enabled = try {
+    fun refreshAll() {
+        val devEnabled = runCatching {
             Settings.Global.getInt(
                 context.contentResolver,
                 Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
                 0
             ) == 1
-        } catch (_: Exception) {
-            false
+        }.getOrDefault(false)
+
+        val wirelessEnabled = shizukuManager.isWirelessDebuggingEnabled(context)
+        val installed = shizukuManager.isShizukuAppInstalled()
+
+        _state.update {
+            it.copy(
+                devOptionsEnabled = devEnabled,
+                wirelessDebuggingEnabled = wirelessEnabled,
+                shizukuInstalled = installed,
+            )
         }
-        _state.update { it.copy(devOptionsEnabled = enabled) }
-
-        if (enabled) {
-            checkWirelessDebugging()
-        }
-    }
-
-    fun checkWirelessDebugging() {
-        val enabled = shizukuManager.isWirelessDebuggingEnabled(context)
-        _state.update { it.copy(wirelessDebuggingEnabled = enabled) }
-
-        if (enabled) {
-            checkShizukuInstalled()
-        }
-    }
-
-    fun checkShizukuInstalled() {
-        val installed = try {
-            context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
-            true
-        } catch (_: Exception) {
-            false
-        }
-        _state.update { it.copy(shizukuInstalled = installed) }
-
-        if (installed) {
-            checkShizukuRunning()
-        }
-    }
-
-    fun checkShizukuRunning() {
         shizukuManager.checkShizukuStatus()
-        val running = shizukuManager.isShizukuAvailable.value
-        _state.update { it.copy(shizukuRunning = running) }
     }
+
+    fun checkDeveloperOptions() = refreshAll()
+    fun checkWirelessDebugging() = refreshAll()
+    fun checkShizukuInstalled() = refreshAll()
+    fun checkShizukuRunning() = refreshAll()
 
     fun requestShizukuPermission() {
         shizukuManager.requestPermission()

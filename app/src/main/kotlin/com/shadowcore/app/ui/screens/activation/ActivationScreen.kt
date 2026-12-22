@@ -1,13 +1,15 @@
 package com.shadowcore.app.ui.screens.activation
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -16,24 +18,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shadowcore.app.engine.ActivationState
-
-private val NeonCyan = Color(0xFF00E5FF)
-private val NeonGreen = Color(0xFF00E676)
-private val DeepSurface = Color(0xFF0D1117)
-private val CardSurface = Color(0xFF161B22)
-private val DimText = Color(0xFF8B949E)
+import com.shadowcore.app.ui.theme.VeError
+import com.shadowcore.app.ui.theme.VeRunning
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,185 +40,194 @@ fun ActivationScreen(
     viewModel: ActivationViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(state.activationState) {
-        if (state.activationState is ActivationState.Activated) {
-            onActivated()
+    // Automatically re-check statuses when returning from Settings or Shizuku
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val openDeveloperSettings: () -> Unit = {
+        val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        runCatching { context.startActivity(devIntent) }
+            .onFailure {
+                runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }
+    }
+
+    val openShizukuDownload: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"))
+            )
+        }
+    }
+
+    val openShizukuApp: () -> Unit = {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launchIntent != null) {
+            runCatching { context.startActivity(launchIntent) }
+        } else {
+            openShizukuDownload()
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Activate ShadowCore", fontWeight = FontWeight.Bold) },
+                title = { Text("Activate Shizuku", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White,
-                ),
+                actions = {
+                    IconButton(onClick = viewModel::refreshAll) {
+                        Icon(Icons.Rounded.Refresh, "Refresh status")
+                    }
+                },
             )
         },
-        containerColor = DeepSurface,
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                NeonCyan.copy(alpha = 0.15f),
-                                NeonGreen.copy(alpha = 0.08f),
-                            )
-                        )
-                    )
-                    .border(1.dp, NeonCyan.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ElevatedCard(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+                    Text("Privileged Access Without Root", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "⚡ One-Time Setup",
-                        color = NeonCyan,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "ShadowCore needs elevated permissions to run virtual environments. This uses Wireless Debugging — no root required.",
-                        color = DimText,
-                        fontSize = 13.sp,
+                        "Shizuku grants ADB-level shell access (for AVF commands and system checks) over Wireless Debugging or USB ADB. Status refreshes automatically when you return.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        lineHeight = 20.sp,
                     )
                 }
             }
 
-            // Step 1: Developer Options
             ActivationStepCard(
                 stepNumber = 1,
-                title = "Enable Developer Options",
-                description = "Settings → About Phone → Tap \"Build Number\" 7 times",
+                title = "Developer Options",
+                description = "Settings → About Phone → Tap Build Number 7 times.",
                 icon = Icons.Rounded.DeveloperMode,
-                isCompleted = state.devOptionsEnabled,
-                isActive = !state.devOptionsEnabled,
-                onAction = { viewModel.checkDeveloperOptions() },
-                actionText = "Check Status",
+                isCompleted = state.devOptionsEnabled || state.shizukuRunning,
+                isActive = !state.devOptionsEnabled && !state.shizukuRunning,
+                actionText = "Open Settings",
+                onAction = openDeveloperSettings,
             )
 
-            // Step 2: Wireless Debugging
             ActivationStepCard(
                 stepNumber = 2,
-                title = "Enable Wireless Debugging",
-                description = "Settings → Developer Options → Wireless Debugging → ON\n(Must be connected to WiFi)",
+                title = "Wireless Debugging (or USB ADB)",
+                description = "Enable Wireless Debugging while on Wi-Fi, or start Shizuku via USB ADB.",
                 icon = Icons.Rounded.Wifi,
-                isCompleted = state.wirelessDebuggingEnabled,
-                isActive = state.devOptionsEnabled && !state.wirelessDebuggingEnabled,
-                onAction = { viewModel.checkWirelessDebugging() },
-                actionText = "Check Status",
+                isCompleted = state.wirelessDebuggingEnabled || state.shizukuRunning,
+                isActive = state.devOptionsEnabled && !state.wirelessDebuggingEnabled && !state.shizukuRunning,
+                actionText = "Open Developer Options",
+                onAction = openDeveloperSettings,
             )
 
-            // Step 3: Install Shizuku
             ActivationStepCard(
                 stepNumber = 3,
                 title = "Install Shizuku",
-                description = "Download Shizuku from Play Store or shizuku.rikka.app",
+                description = "Install Shizuku from Play Store or shizuku.rikka.app.",
                 icon = Icons.Rounded.InstallMobile,
                 isCompleted = state.shizukuInstalled,
-                isActive = state.wirelessDebuggingEnabled && !state.shizukuInstalled,
-                onAction = { viewModel.checkShizukuInstalled() },
-                actionText = "Check Status",
+                isActive = !state.shizukuInstalled,
+                actionText = "Get Shizuku",
+                onAction = openShizukuDownload,
             )
 
-            // Step 4: Start Shizuku
             ActivationStepCard(
                 stepNumber = 4,
                 title = "Start Shizuku Service",
-                description = "Open Shizuku → Tap \"Start\" under Wireless Debugging section → Pair with code",
+                description = "Open Shizuku and start it via Wireless Debugging pairing or ADB.",
                 icon = Icons.Rounded.PlayArrow,
                 isCompleted = state.shizukuRunning,
                 isActive = state.shizukuInstalled && !state.shizukuRunning,
-                onAction = { viewModel.checkShizukuRunning() },
-                actionText = "Check Status",
+                actionText = "Open Shizuku",
+                onAction = openShizukuApp,
             )
 
-            // Step 5: Grant Permission
             ActivationStepCard(
                 stepNumber = 5,
                 title = "Grant Permission",
-                description = "Allow ShadowCore to use Shizuku's elevated access",
-                icon = Icons.Rounded.Security,
-                isCompleted = state.activationState is ActivationState.Activated,
-                isActive = state.shizukuRunning && state.activationState !is ActivationState.Activated,
-                onAction = { viewModel.requestShizukuPermission() },
+                description = "Allow ShadowCore to bind to the Shizuku service.",
+                icon = Icons.Rounded.VerifiedUser,
+                isCompleted = state.shizukuPermissionGranted || state.activationState is ActivationState.Activated,
+                isActive = state.shizukuRunning && !state.shizukuPermissionGranted,
                 actionText = "Grant Access",
+                onAction = viewModel::requestShizukuPermission,
             )
 
-            // Activated banner
+            if (state.activationState is ActivationState.Error) {
+                val msg = (state.activationState as ActivationState.Error).message
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = VeError)
+            } else if (state.activationState is ActivationState.PermissionDenied) {
+                Text(
+                    "Shizuku permission was denied. Tap Grant Access or enable ShadowCore inside Shizuku.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VeError,
+                )
+            }
+
             AnimatedVisibility(
                 visible = state.activationState is ActivationState.Activated,
                 enter = fadeIn() + expandVertically(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(NeonGreen.copy(alpha = 0.2f), NeonCyan.copy(alpha = 0.1f))
-                            )
-                        )
-                        .border(1.dp, NeonGreen.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .padding(20.dp),
-                    contentAlignment = Alignment.Center,
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = VeRunning.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, VeRunning.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = NeonGreen,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, null, tint = VeRunning, modifier = Modifier.size(44.dp))
+                        Text("ShadowCore Activated!", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = VeRunning)
                         Text(
-                            "ShadowCore Activated!",
-                            color = NeonGreen,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                            "Shizuku binder is active and permission is granted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "You can now create and run virtual environments.",
-                            color = DimText,
-                            fontSize = 13.sp,
-                        )
+                        Button(onClick = onActivated) {
+                            Text("Continue")
+                        }
                     }
                 }
             }
 
-            // Note about reactivation
             Text(
-                "Note: You'll need to re-activate after rebooting your phone. Shizuku permissions are temporary.",
-                color = DimText.copy(alpha = 0.6f),
-                fontSize = 11.sp,
-                modifier = Modifier.padding(vertical = 8.dp),
+                "Note: Wireless Debugging Shizuku permissions reset after device reboot.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
             )
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -234,108 +240,51 @@ private fun ActivationStepCard(
     icon: ImageVector,
     isCompleted: Boolean,
     isActive: Boolean,
-    onAction: () -> Unit,
     actionText: String,
+    onAction: () -> Unit,
 ) {
-    val pulseAnim = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by pulseAnim.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseScale",
-    )
-
-    val borderColor = when {
-        isCompleted -> NeonGreen.copy(alpha = 0.4f)
-        isActive -> NeonCyan.copy(alpha = 0.4f)
-        else -> Color.White.copy(alpha = 0.06f)
-    }
-
-    val numberBg = when {
-        isCompleted -> NeonGreen
-        isActive -> NeonCyan
-        else -> DimText.copy(alpha = 0.3f)
-    }
-
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (isActive) Modifier.scale(pulseScale) else Modifier),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isActive) CardSurface else CardSurface.copy(alpha = 0.5f),
-        ),
-        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = when {
+            isCompleted -> BorderStroke(1.dp, VeRunning.copy(alpha = 0.45f))
+            isActive -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+            else -> null
+        },
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Step number circle
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(numberBg),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (isCompleted) {
-                    Icon(
-                        Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                } else {
-                    Text(
-                        "$stepNumber",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = if (isCompleted) VeRunning.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isCompleted) {
+                            Icon(Icons.Rounded.Check, null, tint = VeRunning, modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Step $stepNumber • $title", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        icon,
-                        contentDescription = null,
-                        tint = if (isActive) NeonCyan else DimText,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        title,
-                        color = if (isCompleted) NeonGreen else if (isActive) Color.White else DimText,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    description,
-                    color = DimText,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                )
-
-                if (isActive) {
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = onAction,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NeonCyan.copy(alpha = 0.15f),
-                            contentColor = NeonCyan,
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    ) {
-                        Text(actionText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (!isCompleted) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    if (isActive) {
+                        Button(onClick = onAction) { Text(actionText) }
+                    } else {
+                        OutlinedButton(onClick = onAction) { Text(actionText) }
                     }
                 }
             }
