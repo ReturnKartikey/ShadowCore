@@ -14,6 +14,12 @@ import kotlinx.coroutines.flow.Flow
  */
 interface ContainerEngine {
 
+    /** Human-readable name of this backend shown in Settings and Diagnostics. */
+    val engineName: String
+
+    /** `true` only when backed by a real virtualization/cloning engine (e.g., BlackBox). */
+    val isRealVirtualization: Boolean
+
     /**
      * Boots a virtual environment container using the specified system image.
      *
@@ -27,7 +33,6 @@ interface ContainerEngine {
      * Gracefully stops a running virtual environment.
      *
      * @param veId Unique identifier of the container to stop
-     * @throws IllegalStateException if the container is not currently running
      */
     suspend fun stop(veId: String)
 
@@ -65,6 +70,24 @@ interface ContainerEngine {
      * @return List of [InstalledApp] entries for all installed packages
      */
     suspend fun listInstalledApps(veId: String): List<InstalledApp>
+
+    /**
+     * Launches an installed package inside the specified virtual environment.
+     *
+     * @return [Result.success] with `true` when actually launched, or failure with reason.
+     */
+    suspend fun launchApp(veId: String, packageName: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("App launching requires a real virtualization engine."))
+
+    /**
+     * Repairs transient container state/cache for [veId].
+     */
+    suspend fun repair(veId: String): Result<Unit> = Result.success(Unit)
+
+    /**
+     * Deletes all persistent engine data for [veId] when a VE profile is removed.
+     */
+    suspend fun deleteContainerData(veId: String): Result<Unit> = Result.success(Unit)
 }
 
 /**
