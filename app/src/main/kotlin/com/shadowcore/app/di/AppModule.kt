@@ -23,7 +23,6 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
-    @Suppress("DEPRECATION")
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ShadowCoreDatabase {
@@ -32,7 +31,7 @@ object DatabaseModule {
             ShadowCoreDatabase::class.java,
             ShadowCoreDatabase.DATABASE_NAME
         )
-            .fallbackToDestructiveMigration()
+            .addMigrations(ShadowCoreDatabase.MIGRATION_1_2)
             .build()
     }
 
