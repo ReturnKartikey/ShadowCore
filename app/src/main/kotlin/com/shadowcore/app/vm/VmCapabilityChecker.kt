@@ -18,7 +18,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class VmCapabilityChecker @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) {
     /**
      * Cached capability tier — computed once on first access.
