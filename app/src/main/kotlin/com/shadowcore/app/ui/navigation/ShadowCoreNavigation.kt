@@ -13,6 +13,7 @@ import com.shadowcore.app.ui.screens.container.ContainerScreen
 import com.shadowcore.app.ui.screens.createvm.CreateVmScreen
 import com.shadowcore.app.ui.screens.home.HomeScreen
 import com.shadowcore.app.ui.screens.imagemanager.ImageManagerScreen
+import com.shadowcore.app.ui.screens.premium.PremiumScreen
 import com.shadowcore.app.ui.screens.settings.SettingsScreen
 import com.shadowcore.app.ui.screens.vmdetail.VmDetailScreen
 
@@ -24,6 +25,7 @@ object Routes {
     const val CONTAINER = "container/{veId}"
     const val IMAGE_MANAGER = "image_manager"
     const val SETTINGS = "settings"
+    const val PREMIUM = "premium"
 
     fun veDetail(veId: String) = "ve_detail/$veId"
     fun container(veId: String) = "container/$veId"
@@ -36,10 +38,10 @@ fun ShadowCoreNavigation(
     NavHost(
         navController = navController,
         startDestination = Routes.HOME,
-        enterTransition = { slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)) },
-        exitTransition = { slideOutHorizontally(tween(300)) { -it / 3 } + fadeOut(tween(200)) },
-        popEnterTransition = { slideInHorizontally(tween(300)) { -it / 3 } + fadeIn(tween(300)) },
-        popExitTransition = { slideOutHorizontally(tween(300)) { it } + fadeOut(tween(200)) },
+        enterTransition = { slideInHorizontally(tween(240)) { it } + fadeIn(tween(240)) },
+        exitTransition = { slideOutHorizontally(tween(220)) { -it / 4 } + fadeOut(tween(180)) },
+        popEnterTransition = { slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(220)) },
+        popExitTransition = { slideOutHorizontally(tween(200)) { it } + fadeOut(tween(180)) },
     ) {
         composable(Routes.HOME) {
             HomeScreen(
@@ -72,14 +74,16 @@ fun ShadowCoreNavigation(
             VmDetailScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToConsole = { veId -> navController.navigate(Routes.container(veId)) },
+                onNavigateToImageManager = { navController.navigate(Routes.IMAGE_MANAGER) },
+                onNavigateToActivation = { navController.navigate(Routes.ACTIVATION) },
             )
         }
 
         composable(
             route = Routes.CONTAINER,
             arguments = listOf(navArgument("veId") { type = NavType.StringType }),
-            enterTransition = { fadeIn(tween(400)) },
-            exitTransition = { fadeOut(tween(300)) },
+            enterTransition = { fadeIn(tween(220)) },
+            exitTransition = { fadeOut(tween(180)) },
         ) {
             ContainerScreen(
                 onBack = { navController.popBackStack() },
@@ -93,7 +97,16 @@ fun ShadowCoreNavigation(
         }
 
         composable(Routes.SETTINGS) {
-            SettingsScreen(onBack = { navController.popBackStack() })
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToPremium = { navController.navigate(Routes.PREMIUM) },
+                onNavigateToActivation = { navController.navigate(Routes.ACTIVATION) },
+                onNavigateToImageManager = { navController.navigate(Routes.IMAGE_MANAGER) },
+            )
+        }
+
+        composable(Routes.PREMIUM) {
+            PremiumScreen(onBack = { navController.popBackStack() })
         }
     }
 }
