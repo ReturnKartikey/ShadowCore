@@ -1,5 +1,5 @@
 # ============================================================
-# ShadowCore ProGuard Rules
+# ShadowCore ProGuard / R8 Rules
 # ============================================================
 
 # --- Room ---
@@ -15,6 +15,14 @@
 -keep class * extends dagger.internal.Binding
 -keep class * extends dagger.internal.ModuleAdapter
 
+# --- Shizuku ---
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+
+# --- Optional BlackBox Engine (reflection safety) ---
+-keep class top.niunaijun.blackbox.** { *; }
+-dontwarn top.niunaijun.blackbox.**
+
 # --- Google Play Billing ---
 -keep class com.android.vending.billing.**
 
@@ -28,8 +36,7 @@
 # --- Compose ---
 -dontwarn androidx.compose.**
 
-# --- Keep data classes used by Room ---
+# --- Data & Engine Models ---
 -keep class com.shadowcore.app.data.local.entity.** { *; }
-
-# --- Keep domain models ---
 -keep class com.shadowcore.app.domain.model.** { *; }
+-keep class com.shadowcore.app.engine.** { *; }
