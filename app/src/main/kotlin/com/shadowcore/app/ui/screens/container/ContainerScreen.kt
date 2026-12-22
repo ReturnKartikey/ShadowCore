@@ -1,19 +1,24 @@
 package com.shadowcore.app.ui.screens.container
 
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,33 +29,29 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.graphics.drawable.toBitmap
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
-private val NeonCyan = Color(0xFF00E5FF)
-private val NeonGreen = Color(0xFF00E676)
-private val NeonPurple = Color(0xFFBB86FC)
-private val DeepSurface = Color(0xFF0D1117)
-private val CardSurface = Color(0xFF161B22)
-private val DimText = Color(0xFF8B949E)
-private val StatusBarBg = Color(0xFF010409)
+import com.shadowcore.app.ui.theme.VeError
+import com.shadowcore.app.ui.theme.VePaused
+import com.shadowcore.app.ui.theme.VeRunning
 
 /**
- * Full-screen container display showing the virtual Android environment.
- * Acts as the main interaction surface for the running virtual environment.
+ * Full-screen container surface hosting the virtual environment launcher,
+ * live boot/runtime log console, APK installer, and virtual navigation bar.
+ * Uses Material 3 tokens from ShadowCoreTheme (supports Light/Dark/Auto).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContainerScreen(
     onBack: () -> Unit,
@@ -60,16 +61,12 @@ fun ContainerScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // APK file picker launcher
     val apkPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let {
-            viewModel.installApkFromUri(it, context)
-        }
+        uri?.let { viewModel.installApkFromUri(it, context) }
     }
 
-    // Snackbar notifications
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let {
             snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Short)
@@ -86,22 +83,30 @@ fun ContainerScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = DeepSurface,
+        containerColor = MaterialTheme.colorScheme.background,
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .background(DeepSurface),
+                .padding(paddingValues),
         ) {
-            // Virtual Status Bar
             VirtualStatusBar(
                 androidVersion = state.androidVersion,
                 isRunning = state.isRunning,
+                showConsole = state.showConsole,
                 onBack = onBack,
+                onToggleConsole = viewModel::toggleConsole,
+                onStop = viewModel::stopContainer,
             )
 
-            // Main Content Area
+            AnimatedVisibility(visible = state.showConsole) {
+                BootConsolePanel(
+                    logs = state.bootLogs,
+                    onClear = viewModel::clearLogs,
+                    onClose = viewModel::toggleConsole,
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -116,11 +121,20 @@ fun ContainerScreen(
                     }
                     state.isRunning -> {
                         VirtualLauncher(
-                            installedApps = state.installedApps,
+                            veName = state.veName,
+                            isRealVirtualization = state.isRealVirtualization,
+                            installedApps = state.filteredApps,
+                            searchQuery = state.appSearchQuery,
+                            onSearchQueryChange = viewModel::updateAppSearchQuery,
                             onAppClick = { viewModel.launchApp(it) },
                             onAppLongClick = { viewModel.selectApp(it) },
                             onInstallApp = {
-                                apkPickerLauncher.launch("*/*")
+                                apkPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/vnd.android.package-archive",
+                                        "application/octet-stream",
+                                    )
+                                )
                             },
                         )
                     }
@@ -129,12 +143,10 @@ fun ContainerScreen(
                     }
                 }
 
-                // Installation Progress Modal
                 if (state.isInstalling) {
-                    InstallingModal(taskName = state.installingAppName ?: "Installing APK...")
+                    InstallingModal(taskName = state.installingAppName ?: "Installing APK…")
                 }
 
-                // App Detail & Action Dialog
                 state.selectedAppForDetail?.let { app ->
                     AppOptionsDialog(
                         app = app,
@@ -143,14 +155,11 @@ fun ContainerScreen(
                             viewModel.selectApp(null)
                             viewModel.launchApp(app.packageName)
                         },
-                        onUninstall = {
-                            viewModel.uninstallApp(app.packageName)
-                        },
+                        onUninstall = { viewModel.uninstallApp(app.packageName) },
                     )
                 }
             }
 
-            // Virtual Navigation Bar
             VirtualNavBar(
                 onBack = { viewModel.onVirtualBack() },
                 onHome = { viewModel.onVirtualHome() },
@@ -165,70 +174,125 @@ fun ContainerScreen(
 private fun VirtualStatusBar(
     androidVersion: String,
     isRunning: Boolean,
+    showConsole: Boolean,
     onBack: () -> Unit,
+    onToggleConsole: () -> Unit,
+    onStop: () -> Unit,
 ) {
-    Row(
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, tonalElevation = 2.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Exit Container", modifier = Modifier.size(18.dp))
+            }
+
+            if (isRunning) {
+                val pulseAnim = rememberInfiniteTransition(label = "statusPulse")
+                val alpha by pulseAnim.animateFloat(
+                    initialValue = 0.4f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+                    label = "statusAlpha",
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(VeRunning.copy(alpha = alpha)),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+
+            Text(
+                text = "ShadowCore • $androidVersion",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+
+            IconButton(onClick = onToggleConsole, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Rounded.Terminal,
+                    contentDescription = "Toggle boot console",
+                    tint = if (showConsole) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (isRunning) {
+                IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.StopCircle, "Stop container", tint = VeError, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BootConsolePanel(
+    logs: List<String>,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .background(StatusBarBg)
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .heightIn(min = 110.dp, max = 180.dp),
     ) {
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier.size(32.dp),
-        ) {
-            Icon(
-                Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Exit Container",
-                tint = DimText,
-                modifier = Modifier.size(18.dp),
-            )
+        Column(Modifier.padding(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "RUNTIME CONSOLE (${logs.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Clear", fontSize = 11.sp)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, "Close console", modifier = Modifier.size(16.dp))
+                }
+            }
+            if (logs.isEmpty()) {
+                Text(
+                    "No log entries yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    items(logs) { line ->
+                        Text(
+                            text = line,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
         }
-
-        Spacer(Modifier.width(8.dp))
-
-        // Running indicator
-        if (isRunning) {
-            val pulseAnim = rememberInfiniteTransition(label = "statusPulse")
-            val alpha by pulseAnim.animateFloat(
-                initialValue = 0.4f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1200),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "statusAlpha",
-            )
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(NeonGreen.copy(alpha = alpha)),
-            )
-            Spacer(Modifier.width(6.dp))
-        }
-
-        Text(
-            text = "ShadowCore • $androidVersion",
-            color = DimText,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-
-        Spacer(Modifier.weight(1f))
-
-        // Status icons
-        Icon(Icons.Rounded.Wifi, null, tint = DimText, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(6.dp))
-        Icon(Icons.Rounded.BatteryFull, null, tint = DimText, modifier = Modifier.size(14.dp))
     }
 }
 
 @Composable
 private fun VirtualLauncher(
+    veName: String,
+    isRealVirtualization: Boolean,
     installedApps: List<VirtualApp>,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
     onAppClick: (String) -> Unit,
     onAppLongClick: (VirtualApp) -> Unit,
     onInstallApp: () -> Unit,
@@ -240,130 +304,140 @@ private fun VirtualLauncher(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Welcome header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Virtual Environment",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    veName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${installedApps.size} apps available • Long press app for options",
-                    color = DimText,
-                    fontSize = 12.sp,
+                    "${installedApps.size} apps • Long press for options",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            FilledTonalButton(
-                onClick = onInstallApp,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = NeonCyan.copy(alpha = 0.15f),
-                    contentColor = NeonCyan,
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(10.dp),
-            ) {
+            Spacer(Modifier.width(8.dp))
+
+            FilledTonalButton(onClick = onInstallApp, shape = MaterialTheme.shapes.medium) {
                 Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Install APK", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Install APK")
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        if (!isRealVirtualization) {
+            Surface(
+                color = VePaused.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, VePaused.copy(alpha = 0.35f)),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Info, null, tint = VePaused, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Preview Mode — APKs are parsed and persisted locally, but executing a full guest Android OS requires a native VM runtime + guest ROM image.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
 
-        // App grid
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = { Text("Search apps…") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(Icons.Rounded.Close, "Clear search", Modifier.size(18.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         LazyVerticalGrid(
             columns = GridCells.Fixed(4),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.weight(1f),
         ) {
-            // Tools Section Header
-            item(span = { GridItemSpan(4) }) {
-                SectionHeader("Core Tools")
-            }
-
-            // Quick Tool Items
-            item {
-                AppGridItem(
-                    label = "Install APK",
-                    icon = Icons.Rounded.Add,
-                    iconColor = NeonCyan,
-                    onClick = onInstallApp,
-                    isSpecial = true,
-                )
-            }
-
-            item {
-                AppGridItem(
-                    label = "Settings",
-                    icon = Icons.Rounded.Settings,
-                    iconColor = Color(0xFF64B5F6),
-                    onClick = { onAppClick("com.android.settings") },
-                )
-            }
-
-            item {
-                AppGridItem(
-                    label = "Files",
-                    icon = Icons.Rounded.Folder,
-                    iconColor = Color(0xFFFFB74D),
-                    onClick = { onAppClick("com.android.documentsui") },
-                )
-            }
-
-            item {
-                AppGridItem(
-                    label = "Terminal",
-                    icon = Icons.Rounded.Code,
-                    iconColor = NeonGreen,
-                    onClick = { onAppClick("com.android.terminal") },
-                )
-            }
-
-            // User Installed Apps
             if (userApps.isNotEmpty()) {
                 item(span = { GridItemSpan(4) }) {
-                    SectionHeader("Installed Apps (${userApps.size})")
+                    SectionHeader("Installed APKs (${userApps.size})")
                 }
-
                 items(userApps, key = { it.packageName }) { app ->
                     AppGridItem(
                         label = app.appName,
                         icon = Icons.Rounded.Android,
-                        iconColor = NeonPurple,
+                        iconDrawable = app.icon,
                         onClick = { onAppClick(app.packageName) },
                         onLongClick = { onAppLongClick(app) },
-                        badge = "User",
+                        badge = "APK",
+                    )
+                }
+            } else if (searchQuery.isBlank()) {
+                item(span = { GridItemSpan(4) }) {
+                    SectionHeader("Get Started")
+                }
+                item {
+                    AppGridItem(
+                        label = "Install APK",
+                        icon = Icons.Rounded.Add,
+                        onClick = onInstallApp,
+                        isSpecial = true,
                     )
                 }
             }
 
-            // System Apps
-            item(span = { GridItemSpan(4) }) {
-                SectionHeader("System Apps")
+            if (systemApps.isNotEmpty()) {
+                item(span = { GridItemSpan(4) }) {
+                    SectionHeader(if (isRealVirtualization) "System Apps" else "Sample System Apps")
+                }
+                items(systemApps, key = { it.packageName }) { app ->
+                    AppGridItem(
+                        label = app.appName,
+                        icon = when (app.packageName) {
+                            "com.android.settings" -> Icons.Rounded.Settings
+                            "com.android.calculator2" -> Icons.Rounded.Calculate
+                            "com.android.contacts" -> Icons.Rounded.Contacts
+                            "com.android.deskclock" -> Icons.Rounded.Schedule
+                            else -> Icons.Rounded.Apps
+                        },
+                        iconDrawable = app.icon,
+                        onClick = { onAppClick(app.packageName) },
+                        onLongClick = { onAppLongClick(app) },
+                    )
+                }
             }
 
-            items(systemApps, key = { it.packageName }) { app ->
-                AppGridItem(
-                    label = app.appName,
-                    icon = when (app.packageName) {
-                        "com.android.calculator2" -> Icons.Rounded.Calculate
-                        "com.android.contacts" -> Icons.Rounded.Contacts
-                        "com.android.deskclock" -> Icons.Rounded.Schedule
-                        else -> Icons.Rounded.Apps
-                    },
-                    iconColor = DimText,
-                    onClick = { onAppClick(app.packageName) },
-                    onLongClick = { onAppLongClick(app) },
-                )
+            if (installedApps.isEmpty() && searchQuery.isNotBlank()) {
+                item(span = { GridItemSpan(4) }) {
+                    Text(
+                        "No apps match \"$searchQuery\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
             }
         }
     }
@@ -373,11 +447,9 @@ private fun VirtualLauncher(
 private fun SectionHeader(title: String) {
     Text(
         text = title,
-        color = DimText,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.5.sp,
-        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
     )
 }
 
@@ -386,20 +458,21 @@ private fun SectionHeader(title: String) {
 private fun AppGridItem(
     label: String,
     icon: ImageVector,
-    iconColor: Color,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     isSpecial: Boolean = false,
     badge: String? = null,
+    iconDrawable: Drawable? = null,
 ) {
+    val iconBitmap = remember(iconDrawable) {
+        iconDrawable?.let { runCatching { it.toBitmap(width = 96, height = 96).asImageBitmap() }.getOrNull() }
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
     ) {
         Box(
@@ -407,36 +480,44 @@ private fun AppGridItem(
                 .size(54.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(
-                    if (isSpecial) NeonCyan.copy(alpha = 0.12f)
-                    else CardSurface
+                    if (isSpecial) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
                 )
-                .then(
-                    if (isSpecial) Modifier.border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                    else Modifier.border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(16.dp))
+                .border(
+                    1.dp,
+                    if (isSpecial) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                    RoundedCornerShape(16.dp),
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = iconColor,
-                modifier = Modifier.size(26.dp),
-            )
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap,
+                    contentDescription = label,
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = if (isSpecial) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
 
             if (badge != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(NeonPurple.copy(alpha = 0.2f))
-                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
                 ) {
                     Text(
                         badge,
-                        color = NeonPurple,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
                     )
                 }
             }
@@ -444,8 +525,7 @@ private fun AppGridItem(
         Spacer(Modifier.height(6.dp))
         Text(
             label,
-            color = Color.White.copy(alpha = 0.9f),
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -457,33 +537,17 @@ private fun AppGridItem(
 private fun InstallingModal(taskName: String) {
     Dialog(onDismissRequest = {}) {
         Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = CardSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.3f)),
-            modifier = Modifier.padding(16.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             Column(
                 modifier = Modifier.padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                CircularProgressIndicator(
-                    color = NeonCyan,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(48.dp),
-                )
-                Text(
-                    text = "ShadowCore Installer",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = taskName,
-                    color = DimText,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                )
+                CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(44.dp))
+                Text("ShadowCore Installer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(taskName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
         }
     }
@@ -499,179 +563,81 @@ private fun AppOptionsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(CardSurface)
-                        .border(1.dp, NeonPurple.copy(alpha = 0.3f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (app.isSystemApp) Icons.Rounded.Apps else Icons.Rounded.Android,
-                        null,
-                        tint = if (app.isSystemApp) DimText else NeonPurple,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                Column {
-                    Text(app.appName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(
-                        if (app.isSystemApp) "System Component" else "Installed Package",
-                        color = DimText,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
+            Text(app.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Package: ${app.packageName}",
-                    color = DimText,
-                    fontSize = 11.sp,
-                )
+                Text("Package: ${app.packageName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (app.versionName.isNotEmpty()) {
-                    Text(
-                        text = "Version: ${app.versionName}",
-                        color = DimText,
-                        fontSize = 11.sp,
-                    )
+                    Text("Version: ${app.versionName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    text = "Status: Sandboxed inside container",
-                    color = NeonGreen.copy(alpha = 0.8f),
-                    fontSize = 11.sp,
+                    if (app.isSystemApp) "Type: System / sample entry" else "Type: Imported APK",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
         confirmButton = {
-            Button(
-                onClick = onLaunch,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonCyan.copy(alpha = 0.2f),
-                    contentColor = NeonCyan,
-                ),
-            ) {
-                Text("Launch")
-            }
+            Button(onClick = onLaunch) { Text("Launch") }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!app.isSystemApp) {
                     TextButton(
                         onClick = onUninstall,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF5252)),
-                    ) {
-                        Text("Uninstall")
-                    }
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Uninstall") }
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("Close", color = DimText)
-                }
+                TextButton(onClick = onDismiss) { Text("Close") }
             }
         },
-        containerColor = CardSurface,
-        shape = RoundedCornerShape(18.dp),
     )
 }
 
 @Composable
-private fun BootingOverlay(
-    bootPhase: String,
-    bootProgress: Float,
-) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
+private fun BootingOverlay(bootPhase: String, bootProgress: Float) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(32.dp),
         ) {
-            // Animated boot icon
             val rotation by rememberInfiniteTransition(label = "bootSpin").animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2000, easing = LinearEasing),
-                ),
+                animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
                 label = "bootRotation",
             )
-
             Icon(
                 Icons.Rounded.Memory,
                 contentDescription = null,
-                tint = NeonCyan,
-                modifier = Modifier
-                    .size(64.dp)
-                    .graphicsLayer { rotationZ = rotation },
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(56.dp).graphicsLayer { rotationZ = rotation },
             )
-
-            Text(
-                "Booting Virtual Environment",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-
-            Text(
-                bootPhase,
-                color = NeonCyan,
-                fontSize = 13.sp,
-            )
-
+            Text("Booting Virtual Environment", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(bootPhase, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             LinearProgressIndicator(
-                progress = { bootProgress },
-                modifier = Modifier
-                    .fillMaxWidth(0.6f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = NeonCyan,
-                trackColor = CardSurface,
+                progress = { bootProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(0.7f),
             )
         }
     }
 }
 
 @Composable
-private fun StoppedOverlay(
-    onStart: () -> Unit,
-) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
+private fun StoppedOverlay(onStart: () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Icon(
-                Icons.Rounded.PowerSettingsNew,
-                contentDescription = null,
-                tint = DimText,
-                modifier = Modifier.size(72.dp),
-            )
-            Text(
-                "Virtual Environment Stopped",
-                color = DimText,
-                fontSize = 16.sp,
-            )
-            Button(
-                onClick = onStart,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonCyan.copy(alpha = 0.15f),
-                    contentColor = NeonCyan,
-                ),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Start", fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Rounded.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(64.dp))
+            Text("Virtual Environment Stopped", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onStart) {
+                Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Start")
             }
         }
     }
@@ -684,60 +650,40 @@ private fun VirtualNavBar(
     onRecents: () -> Unit,
     isRunning: Boolean,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(StatusBarBg)
-            .navigationBarsPadding()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Back
-        IconButton(onClick = onBack, enabled = isRunning) {
-            Icon(
-                Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = if (isRunning) Color.White.copy(alpha = 0.7f) else DimText.copy(alpha = 0.3f),
-                modifier = Modifier.size(22.dp),
-            )
-        }
-
-        // Home
-        IconButton(onClick = onHome, enabled = isRunning) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .border(
-                        2.dp,
-                        if (isRunning) Color.White.copy(alpha = 0.7f) else DimText.copy(alpha = 0.3f),
-                        CircleShape,
-                    ),
-            )
-        }
-
-        // Recents
-        IconButton(onClick = onRecents, enabled = isRunning) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .border(
-                        2.dp,
-                        if (isRunning) Color.White.copy(alpha = 0.7f) else DimText.copy(alpha = 0.3f),
-                        RoundedCornerShape(4.dp),
-                    ),
-            )
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, tonalElevation = 2.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, enabled = isRunning) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Virtual Back", modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onHome, enabled = isRunning) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, LocalContentColor.current.copy(alpha = if (isRunning) 0.8f else 0.3f), CircleShape),
+                )
+            }
+            IconButton(onClick = onRecents, enabled = isRunning) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .border(2.dp, LocalContentColor.current.copy(alpha = if (isRunning) 0.8f else 0.3f), RoundedCornerShape(4.dp)),
+                )
+            }
         }
     }
 }
 
-/**
- * Data class representing an app installed inside the virtual environment.
- */
 data class VirtualApp(
     val packageName: String,
     val appName: String,
     val versionName: String = "",
     val isSystemApp: Boolean = false,
+    val icon: Drawable? = null,
 )

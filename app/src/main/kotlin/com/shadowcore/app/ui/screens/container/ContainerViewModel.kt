@@ -6,11 +6,9 @@ import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.shadowcore.app.engine.BlackBoxContainerEngine
+import com.shadowcore.app.domain.repository.VeRepository
 import com.shadowcore.app.engine.BootEvent
-import com.shadowcore.app.engine.ContainerEngine
 import com.shadowcore.app.engine.ContainerManager
-import com.shadowcore.app.engine.ImageManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -22,25 +20,37 @@ import javax.inject.Inject
 
 data class ContainerUiState(
     val veId: String = "",
-    val androidVersion: String = "Android 15",
+    val veName: String = "Virtual Environment",
+    val androidVersion: String = "Android",
+    val engineName: String = "",
+    val isRealVirtualization: Boolean = false,
     val isBooting: Boolean = false,
     val isRunning: Boolean = false,
     val bootPhase: String = "",
     val bootProgress: Float = 0f,
     val installedApps: List<VirtualApp> = emptyList(),
+    val appSearchQuery: String = "",
+    val bootLogs: List<String> = emptyList(),
+    val showConsole: Boolean = false,
     val isInstalling: Boolean = false,
     val installingAppName: String? = null,
     val selectedAppForDetail: VirtualApp? = null,
     val errorMessage: String? = null,
     val successMessage: String? = null,
-)
+) {
+    val filteredApps: List<VirtualApp>
+        get() = if (appSearchQuery.isBlank()) installedApps
+        else installedApps.filter {
+            it.appName.contains(appSearchQuery, ignoreCase = true) ||
+                it.packageName.contains(appSearchQuery, ignoreCase = true)
+        }
+}
 
 @HiltViewModel
 class ContainerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val containerManager: ContainerManager,
-    private val imageManager: ImageManager,
-    private val engine: ContainerEngine,
+    private val veRepository: VeRepository,
 ) : ViewModel() {
 
     companion object {
@@ -49,13 +59,36 @@ class ContainerViewModel @Inject constructor(
 
     private val veId: String = savedStateHandle["veId"] ?: ""
 
-    private val _state = MutableStateFlow(ContainerUiState(veId = veId))
+    private val _state = MutableStateFlow(
+        ContainerUiState(
+            veId = veId,
+            engineName = containerManager.engineName,
+            isRealVirtualization = containerManager.isRealVirtualization,
+        )
+    )
     val state: StateFlow<ContainerUiState> = _state.asStateFlow()
 
     init {
-        // Auto-start boot sequence when the screen opens
         viewModelScope.launch {
-            kotlinx.coroutines.delay(500) // Brief delay for screen transition
+            val profile = veRepository.getVeProfileById(veId).first()
+            if (profile != null) {
+                _state.update {
+                    it.copy(
+                        veName = profile.name,
+                        androidVersion = profile.androidVersion.displayName,
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            containerManager.bootLogs.collect { logMap ->
+                _state.update { it.copy(bootLogs = logMap[veId].orEmpty()) }
+            }
+        }
+
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(200)
             startContainer()
         }
     }
@@ -64,24 +97,24 @@ class ContainerViewModel @Inject constructor(
         if (_state.value.isBooting || _state.value.isRunning) return
 
         viewModelScope.launch {
-            _state.update { it.copy(isBooting = true, bootProgress = 0f) }
+            _state.update { it.copy(isBooting = true, bootProgress = 0f, errorMessage = null) }
 
             containerManager.startContainer(veId)
                 .collect { event ->
                     when (event) {
                         is BootEvent.Initializing -> {
                             _state.update {
-                                it.copy(bootPhase = "Initializing container engine...", bootProgress = 0.15f)
+                                it.copy(bootPhase = "Initializing runtime & VM config…", bootProgress = 0.2f)
                             }
                         }
                         is BootEvent.LoadingFramework -> {
                             _state.update {
-                                it.copy(bootPhase = "Loading Android framework...", bootProgress = 0.45f)
+                                it.copy(bootPhase = "Preparing guest environment…", bootProgress = 0.55f)
                             }
                         }
                         is BootEvent.StartingServices -> {
                             _state.update {
-                                it.copy(bootPhase = "Starting system services...", bootProgress = 0.75f)
+                                it.copy(bootPhase = "Starting virtual services…", bootProgress = 0.85f)
                             }
                         }
                         is BootEvent.Ready -> {
@@ -93,7 +126,6 @@ class ContainerViewModel @Inject constructor(
                                     bootProgress = 1f,
                                 )
                             }
-                            // Load installed apps from the engine
                             refreshInstalledApps()
                         }
                         is BootEvent.Error -> {
@@ -102,6 +134,7 @@ class ContainerViewModel @Inject constructor(
                                 it.copy(
                                     isBooting = false,
                                     isRunning = false,
+                                    bootPhase = "",
                                     errorMessage = event.message,
                                 )
                             }
@@ -113,29 +146,40 @@ class ContainerViewModel @Inject constructor(
 
     fun stopContainer() {
         viewModelScope.launch {
-            try {
-                containerManager.stopContainer(veId)
-            } catch (e: Exception) {
-                Log.e(TAG, "Stop failed", e)
+            runCatching { containerManager.stopContainer(veId) }
+                .onFailure { Log.e(TAG, "Stop failed", it) }
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    isBooting = false,
+                    installedApps = emptyList(),
+                    successMessage = "Container stopped",
+                )
             }
-            _state.update { it.copy(isRunning = false, installedApps = emptyList()) }
         }
     }
 
-    /**
-     * Installs an APK into the virtual container from a Content URI selected by the user.
-     */
+    fun toggleConsole() {
+        _state.update { it.copy(showConsole = !it.showConsole) }
+    }
+
+    fun clearLogs() {
+        containerManager.clearBootLogs(veId)
+    }
+
+    fun updateAppSearchQuery(query: String) {
+        _state.update { it.copy(appSearchQuery = query) }
+    }
+
     fun installApkFromUri(uri: Uri, context: Context) {
         viewModelScope.launch {
-            _state.update { it.copy(isInstalling = true, installingAppName = "Reading APK...") }
+            _state.update { it.copy(isInstalling = true, installingAppName = "Reading APK…") }
 
             val tempFile = withContext(Dispatchers.IO) {
                 try {
                     val file = File(context.cacheDir, "install_${System.currentTimeMillis()}.apk")
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(file).use { output ->
-                            input.copyTo(output)
-                        }
+                        FileOutputStream(file).use { output -> input.copyTo(output) }
                     }
                     file
                 } catch (e: Exception) {
@@ -145,169 +189,139 @@ class ContainerViewModel @Inject constructor(
             }
 
             if (tempFile == null || !tempFile.exists() || tempFile.length() == 0L) {
+                tempFile?.delete()
                 _state.update {
-                    it.copy(
-                        isInstalling = false,
-                        installingAppName = null,
-                        errorMessage = "Could not read selected APK file"
-                    )
+                    it.copy(isInstalling = false, installingAppName = null, errorMessage = "Could not read selected file")
                 }
                 return@launch
             }
 
-            // Extract app name for user feedback
             val pm = context.packageManager
-            val packageInfo = pm.getPackageArchiveInfo(tempFile.absolutePath, 0)
-            val appLabel = try {
-                packageInfo?.applicationInfo?.let { appInfo ->
+            val packageInfo = withContext(Dispatchers.IO) {
+                pm.getPackageArchiveInfo(tempFile.absolutePath, 0)
+            }
+            if (packageInfo == null) {
+                tempFile.delete()
+                _state.update {
+                    it.copy(isInstalling = false, installingAppName = null, errorMessage = "Selected file is not a valid Android APK")
+                }
+                return@launch
+            }
+
+            val appLabel = runCatching {
+                packageInfo.applicationInfo?.let { appInfo ->
                     appInfo.sourceDir = tempFile.absolutePath
                     appInfo.publicSourceDir = tempFile.absolutePath
                     appInfo.loadLabel(pm).toString()
-                } ?: tempFile.nameWithoutExtension
-            } catch (e: Exception) {
-                tempFile.nameWithoutExtension
-            }
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: packageInfo.packageName
 
-            _state.update { it.copy(installingAppName = "Installing $appLabel...") }
+            _state.update { it.copy(installingAppName = "Installing $appLabel…") }
 
             val installResult = withContext(Dispatchers.IO) {
                 containerManager.installApp(veId, tempFile.absolutePath)
             }
 
-            // Clean up temporary file
-            try {
-                tempFile.delete()
-            } catch (_: Exception) {}
+            tempFile.delete()
 
-            if (installResult.isSuccess) {
-                _state.update {
-                    it.copy(
-                        isInstalling = false,
-                        installingAppName = null,
-                        successMessage = "Successfully installed $appLabel"
-                    )
-                }
-                refreshInstalledApps()
-            } else {
-                val error = installResult.exceptionOrNull()?.message ?: "Unknown error"
-                _state.update {
-                    it.copy(
-                        isInstalling = false,
-                        installingAppName = null,
-                        errorMessage = "Failed to install $appLabel: $error"
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Uninstalls an app from the virtual container.
-     */
-    fun uninstallApp(packageName: String) {
-        viewModelScope.launch {
-            try {
-                val result = containerManager.uninstallApp(veId, packageName)
-                if (result.isSuccess) {
+            installResult
+                .onSuccess {
                     _state.update {
                         it.copy(
-                            selectedAppForDetail = null,
-                            successMessage = "Uninstalled $packageName"
+                            isInstalling = false,
+                            installingAppName = null,
+                            successMessage = if (it.isRealVirtualization) "Installed $appLabel"
+                            else "Added $appLabel (demo metadata & icon persisted)",
                         )
                     }
                     refreshInstalledApps()
-                } else {
+                }
+                .onFailure { error ->
                     _state.update {
-                        it.copy(errorMessage = "Failed to uninstall $packageName")
+                        it.copy(
+                            isInstalling = false,
+                            installingAppName = null,
+                            errorMessage = "Failed to install $appLabel: ${error.message ?: "Unknown error"}",
+                        )
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Uninstall failed", e)
-                _state.update { it.copy(errorMessage = "Uninstall error: ${e.message}") }
-            }
         }
     }
 
-    /**
-     * Selects an app for details / options dialog.
-     */
+    fun uninstallApp(packageName: String) {
+        viewModelScope.launch {
+            containerManager.uninstallApp(veId, packageName)
+                .onSuccess {
+                    _state.update {
+                        it.copy(selectedAppForDetail = null, successMessage = "Uninstalled $packageName")
+                    }
+                    refreshInstalledApps()
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(errorMessage = "Failed to uninstall $packageName: ${error.message}")
+                    }
+                }
+        }
+    }
+
     fun selectApp(app: VirtualApp?) {
         _state.update { it.copy(selectedAppForDetail = app) }
     }
 
-    /**
-     * Launches an installed app inside the virtual environment.
-     */
     fun launchApp(packageName: String) {
         viewModelScope.launch {
-            Log.i(TAG, "Launching app: $packageName")
-            val bbEngine = engine as? BlackBoxContainerEngine
-            if (bbEngine != null) {
-                val success = bbEngine.launchApp(packageName)
-                if (!success) {
-                    _state.update { it.copy(errorMessage = "Failed to launch $packageName") }
+            containerManager.launchApp(veId, packageName)
+                .onSuccess { _state.update { it.copy(successMessage = "Launched $packageName") } }
+                .onFailure { error ->
+                    _state.update { it.copy(errorMessage = error.message ?: "Failed to launch $packageName") }
                 }
-            } else {
-                // In stub/development mode, simulate launch with user feedback
-                _state.update {
-                    it.copy(successMessage = "Launched $packageName inside sandbox")
-                }
-            }
         }
     }
 
-    fun clearError() {
-        _state.update { it.copy(errorMessage = null) }
-    }
-
-    fun clearSuccess() {
-        _state.update { it.copy(successMessage = null) }
-    }
+    fun clearError() { _state.update { it.copy(errorMessage = null) } }
+    fun clearSuccess() { _state.update { it.copy(successMessage = null) } }
 
     fun onVirtualBack() {
-        Log.d(TAG, "Virtual back pressed")
-        _state.update { it.copy(successMessage = "Virtual navigation: Back") }
+        if (_state.value.showConsole) {
+            _state.update { it.copy(showConsole = false) }
+        } else if (_state.value.selectedAppForDetail != null) {
+            _state.update { it.copy(selectedAppForDetail = null) }
+        }
     }
 
     fun onVirtualHome() {
-        Log.d(TAG, "Virtual home pressed")
-        _state.update { it.copy(selectedAppForDetail = null, successMessage = "Virtual navigation: Home") }
+        _state.update { it.copy(selectedAppForDetail = null, showConsole = false) }
     }
 
     fun onVirtualRecents() {
-        Log.d(TAG, "Virtual recents pressed")
-        _state.update { it.copy(successMessage = "Virtual navigation: Recents") }
-    }
-
-    /**
-     * Refreshes the installed apps list from the engine.
-     */
-    private fun refreshInstalledApps() {
-        viewModelScope.launch {
-            try {
-                val apps = containerManager.listInstalledApps(veId)
-                val virtualApps = if (apps.isNotEmpty()) {
-                    apps.map {
-                        val isSystem = it.packageName.startsWith("com.android.")
-                        VirtualApp(it.packageName, it.appName, it.versionName, isSystemApp = isSystem)
-                    }
-                } else {
-                    getDefaultApps()
-                }
-                _state.update { it.copy(installedApps = virtualApps) }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load installed apps", e)
-                _state.update { it.copy(installedApps = getDefaultApps()) }
-            }
+        _state.update {
+            it.copy(errorMessage = "Virtual recents requires an active native guest SurfaceFlinger/ActivityManager.")
         }
     }
 
-    private fun getDefaultApps(): List<VirtualApp> {
-        return listOf(
-            VirtualApp("com.android.settings", "Settings", "1.0", isSystemApp = true),
-            VirtualApp("com.android.calculator2", "Calculator", "1.0", isSystemApp = true),
-            VirtualApp("com.android.contacts", "Contacts", "1.0", isSystemApp = true),
-            VirtualApp("com.android.deskclock", "Clock", "1.0", isSystemApp = true),
-        )
+    private fun refreshInstalledApps() {
+        viewModelScope.launch {
+            runCatching { containerManager.listInstalledApps(veId) }
+                .onSuccess { apps ->
+                    _state.update {
+                        it.copy(
+                            installedApps = apps.map { app ->
+                                VirtualApp(
+                                    packageName = app.packageName,
+                                    appName = app.appName,
+                                    versionName = app.versionName,
+                                    isSystemApp = app.packageName.startsWith("com.android."),
+                                    icon = app.icon,
+                                )
+                            }
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    Log.e(TAG, "Failed to load installed apps", e)
+                    _state.update { it.copy(errorMessage = "Failed to load installed apps") }
+                }
+        }
     }
 }
