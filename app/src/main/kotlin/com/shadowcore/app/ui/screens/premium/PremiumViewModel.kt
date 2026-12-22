@@ -12,6 +12,7 @@ data class PremiumUiState(
     val isPremium: Boolean = false,
     val price: String? = null,
     val isPurchasing: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 @HiltViewModel
@@ -33,12 +34,20 @@ class PremiumViewModel @Inject constructor(
                 _uiState.update { it.copy(price = price) }
             }
         }
+        viewModelScope.launch {
+            billingManager.purchaseInProgress.collect { inProgress ->
+                _uiState.update { it.copy(isPurchasing = inProgress) }
+            }
+        }
+        viewModelScope.launch {
+            billingManager.lastError.collect { err ->
+                _uiState.update { it.copy(errorMessage = err) }
+            }
+        }
     }
 
     fun purchase() {
-        _uiState.update { it.copy(isPurchasing = true) }
         billingManager.launchPurchaseFlow()
-        _uiState.update { it.copy(isPurchasing = false) }
     }
 
     fun restorePurchases() {
