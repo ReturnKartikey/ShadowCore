@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -102,6 +103,8 @@ fun ContainerScreen(
             AnimatedVisibility(visible = state.showConsole) {
                 BootConsolePanel(
                     logs = state.bootLogs,
+                    isInputEnabled = state.isRunning && state.isRealVirtualization,
+                    onSendCommand = viewModel::sendConsoleCommand,
                     onClear = viewModel::clearLogs,
                     onClose = viewModel::toggleConsole,
                 )
@@ -237,17 +240,21 @@ private fun VirtualStatusBar(
 @Composable
 private fun BootConsolePanel(
     logs: List<String>,
+    isInputEnabled: Boolean,
+    onSendCommand: (String) -> Unit,
     onClear: () -> Unit,
     onClose: () -> Unit,
 ) {
+    var inputText by remember { mutableStateOf("") }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 110.dp, max = 180.dp),
+            .heightIn(min = 140.dp, max = 230.dp),
     ) {
-        Column(Modifier.padding(10.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "RUNTIME CONSOLE (${logs.size})",
@@ -262,24 +269,56 @@ private fun BootConsolePanel(
                     Icon(Icons.Rounded.Close, "Close console", modifier = Modifier.size(16.dp))
                 }
             }
-            if (logs.isEmpty()) {
-                Text(
-                    "No log entries yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(logs) { line ->
-                        Text(
-                            text = line,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 120.dp)) {
+                if (logs.isEmpty()) {
+                    Text(
+                        "No log entries yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        items(logs) { line ->
+                            Text(
+                                text = line,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    enabled = isInputEnabled,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            if (isInputEnabled) "Send command to VM stdin…" else "Interactive stdin requires running AVF VM",
+                            fontSize = 11.sp,
+                        )
+                    },
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalIconButton(
+                    enabled = isInputEnabled && inputText.isNotBlank(),
+                    onClick = {
+                        val cmd = inputText
+                        inputText = ""
+                        onSendCommand(cmd)
+                    },
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, "Send command", modifier = Modifier.size(16.dp))
                 }
             }
         }
