@@ -79,6 +79,12 @@ class ContainerManager @Inject constructor(
     val engineName: String get() = engine.engineName
     val isRealVirtualization: Boolean get() = engine.isRealVirtualization
 
+    init {
+        if (engine is AdaptiveContainerEngine) {
+            engine.setLogSink(::appendBootLog)
+        }
+    }
+
     fun startContainer(veId: String): Flow<BootEvent> = flow {
         val profile = runCatching { veRepository.getVeProfileById(veId).first() }.getOrNull()
         val versionDirName = profile?.androidVersion?.versionNumber ?: "default"
@@ -432,6 +438,14 @@ class ContainerManager @Inject constructor(
         appendBootLog(veId, "Launch requested: $packageName")
         return engine.launchApp(veId, packageName)
             .onFailure { err -> appendBootLog(veId, "Launch blocked: ${err.message}") }
+    }
+
+    suspend fun sendConsoleInput(veId: String, line: String): Result<Unit> {
+        if (!activeContainers.containsKey(veId)) {
+            return Result.failure(IllegalStateException("Container $veId is not running."))
+        }
+        return engine.sendConsoleInput(veId, line)
+            .onFailure { err -> appendBootLog(veId, "stdin error: ${err.message}") }
     }
 
     fun clearBootLogs(veId: String) {
