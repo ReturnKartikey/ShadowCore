@@ -8,9 +8,12 @@ import com.shadowcore.app.data.repository.BillingRepositoryImpl
 import com.shadowcore.app.data.repository.VeRepositoryImpl
 import com.shadowcore.app.domain.repository.BillingRepository
 import com.shadowcore.app.domain.repository.VeRepository
+import com.shadowcore.app.engine.AdaptiveContainerEngine
 import com.shadowcore.app.engine.BlackBoxContainerEngine
 import com.shadowcore.app.engine.ContainerEngine
+import com.shadowcore.app.engine.ShizukuManager
 import com.shadowcore.app.engine.StubContainerEngine
+import com.shadowcore.app.engine.avf.AvfVmEngine
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -55,10 +58,10 @@ abstract class RepositoryModule {
 }
 
 /**
- * Provides the container engine implementation based on BlackBox SDK availability.
- *
- * If the BlackBox AAR is on the classpath, uses [BlackBoxContainerEngine] for real
- * virtualization. Otherwise, falls back to [StubContainerEngine] for development.
+ * Provides a runtime-adaptive [ContainerEngine]:
+ * 1. [BlackBoxContainerEngine] if the `BCore` AAR is on the classpath
+ * 2. [AvfVmEngine] when Shizuku permission is active
+ * 3. [StubContainerEngine] otherwise (Preview / Sandbox Demo Mode)
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -68,13 +71,15 @@ object EngineModule {
     @Singleton
     fun provideContainerEngine(
         @ApplicationContext context: Context,
+        avfVmEngine: AvfVmEngine,
+        stubEngine: StubContainerEngine,
+        shizukuManager: ShizukuManager,
     ): ContainerEngine {
-        return if (BlackBoxContainerEngine.isAvailable()) {
-            android.util.Log.i("EngineModule", "BlackBox SDK detected — using real engine")
-            BlackBoxContainerEngine(context)
-        } else {
-            android.util.Log.i("EngineModule", "BlackBox SDK not found — using stub engine")
-            StubContainerEngine(context)
-        }
+        return AdaptiveContainerEngine(
+            blackBoxProvider = { BlackBoxContainerEngine(context) },
+            avfVmEngine = avfVmEngine,
+            stubEngine = stubEngine,
+            isShizukuGranted = { shizukuManager.isShizukuGranted.value },
+        )
     }
 }
