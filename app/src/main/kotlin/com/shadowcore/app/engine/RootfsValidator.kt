@@ -15,6 +15,7 @@ data class RootfsInspection(
     val buildDisplayId: String?,
     val sizeBytes: Long,
     val missingComponents: List<String>,
+    val diskImageFormat: DiskImageFormat? = null,
 ) {
     val isReadyForBoot: Boolean get() = isValidAndroidRootfs || isRawVmImage
     val sizeMb: Long get() = sizeBytes / (1024L * 1024L)
@@ -53,9 +54,11 @@ object RootfsValidator {
         }
 
         val sizeBytes = calculateDirectorySizeBytes(dir)
-        val hasRawImage = dir.listFiles()?.any { file ->
+        val rawImageFile = dir.listFiles()?.firstOrNull { file ->
             file.isFile && file.length() > 0L && file.name.lowercase() in RAW_IMAGE_NAMES
-        } == true
+        }
+        val hasRawImage = rawImageFile != null
+        val detectedFormat = rawImageFile?.let { DiskImageFormatDetector.detect(it) }
 
         val buildPropFile = sequenceOf(
             File(dir, "system/build.prop"),
@@ -103,6 +106,7 @@ object RootfsValidator {
             buildDisplayId = props["ro.build.display.id"] ?: props["ro.system.build.id"],
             sizeBytes = sizeBytes,
             missingComponents = if (hasRawImage && !validRootfs) emptyList() else missing,
+            diskImageFormat = detectedFormat,
         )
     }
 
