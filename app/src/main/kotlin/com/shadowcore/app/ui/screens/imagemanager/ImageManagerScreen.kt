@@ -228,11 +228,23 @@ private fun SystemImageCard(
             }
 
             item.inspection?.let { inspection ->
-                if (!inspection.isReadyForBoot && inspection.missingComponents.isNotEmpty()) {
+                if (inspection.diskImageFormat == com.shadowcore.app.engine.DiskImageFormat.ANDROID_SPARSE) {
+                    Text(
+                        text = "Detected: ${inspection.diskImageFormat.label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VePaused,
+                    )
+                } else if (!inspection.isReadyForBoot && inspection.missingComponents.isNotEmpty()) {
                     Text(
                         text = "Missing: ${inspection.missingComponents.joinToString()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = VePaused,
+                    )
+                } else if (inspection.diskImageFormat != null) {
+                    Text(
+                        text = "Format: ${inspection.diskImageFormat.label} (${inspection.sizeMb} MB)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VeRunning,
                     )
                 } else if (inspection.androidRelease != null) {
                     Text(
