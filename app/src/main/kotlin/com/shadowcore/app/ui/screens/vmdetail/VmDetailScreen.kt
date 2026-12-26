@@ -255,6 +255,46 @@ fun VmDetailScreen(
                 }
             }
 
+            // AVF Pre-flight Checklist
+            state.preflightReport?.let { preflight ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("AVF Pre-flight Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${preflight.passCount} pass • ${preflight.warnCount} warn • ${preflight.failCount} fail",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (preflight.canBoot) VeRunning else VeError,
+                            )
+                        }
+                        HorizontalDivider()
+                        preflight.checks.forEach { item ->
+                            val tint = when (item.status) {
+                                com.shadowcore.app.engine.avf.PreflightStatus.PASS -> VeRunning
+                                com.shadowcore.app.engine.avf.PreflightStatus.WARN -> VePaused
+                                com.shadowcore.app.engine.avf.PreflightStatus.FAIL -> VeError
+                            }
+                            val symbol = when (item.status) {
+                                com.shadowcore.app.engine.avf.PreflightStatus.PASS -> "✓"
+                                com.shadowcore.app.engine.avf.PreflightStatus.WARN -> "!"
+                                com.shadowcore.app.engine.avf.PreflightStatus.FAIL -> "✗"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(symbol, color = tint, fontWeight = FontWeight.Bold)
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.title, style = MaterialTheme.typography.labelLarge)
+                                    Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Configuration
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
