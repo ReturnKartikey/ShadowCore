@@ -15,9 +15,6 @@
     <!-- Foreground service & download notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Required for APK/container inspection in sideloaded builds -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-
     <!-- Haptic feedback -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
