@@ -97,7 +97,17 @@ class ContainerViewModel @Inject constructor(
         if (_state.value.isBooting || _state.value.isRunning) return
 
         viewModelScope.launch {
-            _state.update { it.copy(isBooting = true, bootProgress = 0f, errorMessage = null) }
+            val isReal = containerManager.isRealVirtualization
+            _state.update {
+                it.copy(
+                    engineName = containerManager.engineName,
+                    isRealVirtualization = isReal,
+                    showConsole = if (isReal) true else it.showConsole,
+                    isBooting = true,
+                    bootProgress = 0f,
+                    errorMessage = null,
+                )
+            }
 
             containerManager.startContainer(veId)
                 .collect { event ->
@@ -165,6 +175,17 @@ class ContainerViewModel @Inject constructor(
 
     fun clearLogs() {
         containerManager.clearBootLogs(veId)
+    }
+
+    fun sendConsoleCommand(command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            containerManager.sendConsoleInput(veId, trimmed)
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = err.message ?: "Unable to send input") }
+                }
+        }
     }
 
     fun updateAppSearchQuery(query: String) {
