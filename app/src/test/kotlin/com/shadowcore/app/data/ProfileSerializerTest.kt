@@ -46,4 +46,15 @@ class ProfileSerializerTest {
         val result = ProfileSerializer.importProfiles(json)
         assertTrue(result.isFailure)
     }
+
+    @Test
+    fun importProfiles_clampsOutOfRangeResourcesAndRejectsBlankName() {
+        val valid = """{"schemaVersion":1,"profiles":[{"name":"Lab","androidVersion":"R_11","category":"PERSONAL","allocatedRamMb":99999,"allocatedStorageMb":100}]}"""
+        val imported = ProfileSerializer.importProfiles(valid).getOrThrow().single()
+        assertEquals(8192, imported.allocatedRamMb)
+        assertEquals(2048, imported.allocatedStorageMb)
+
+        val blankName = """{"schemaVersion":1,"profiles":[{"name":"   ","androidVersion":"R_11","category":"PERSONAL"}]}"""
+        assertTrue(ProfileSerializer.importProfiles(blankName).isFailure)
+    }
 }

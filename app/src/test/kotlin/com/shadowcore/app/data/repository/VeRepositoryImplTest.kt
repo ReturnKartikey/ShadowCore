@@ -110,4 +110,21 @@ class VeRepositoryImplTest {
         assertEquals(CapabilityTier.TIER_1_CONTAINER, mapped.executionTier)
         assertEquals(VeState.Error("bad state"), mapped.state)
     }
+
+    @Test
+    fun getAllVeProfiles_ordersByLastUsedDescendingAndDeleteAllClears() = runTest {
+        val repository = VeRepositoryImpl(FakeVeProfileDao())
+        repository.createVeProfile(
+            VeProfile("a", "Older", AndroidVersion.R_11, VeCategory.PERSONAL, lastUsedAt = 100L)
+        )
+        repository.createVeProfile(
+            VeProfile("b", "Newer", AndroidVersion.TIRAMISU_13, VeCategory.WORK, lastUsedAt = 500L)
+        )
+
+        val list = repository.getAllVeProfiles().first()
+        assertEquals(listOf("b", "a"), list.map { it.id })
+
+        repository.deleteAllVeProfiles()
+        assertEquals(0, repository.getVeProfileCount())
+    }
 }
