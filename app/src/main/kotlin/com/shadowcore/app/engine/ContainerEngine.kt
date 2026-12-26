@@ -80,6 +80,12 @@ interface ContainerEngine {
         Result.failure(UnsupportedOperationException("App launching requires a real virtualization engine."))
 
     /**
+     * Sends a single command line to the container's interactive console stdin, if supported.
+     */
+    suspend fun sendConsoleInput(veId: String, line: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Interactive console input is only available on the AVF runner."))
+
+    /**
      * Repairs transient container state/cache for [veId].
      */
     suspend fun repair(veId: String): Result<Unit> = Result.success(Unit)
