@@ -13,6 +13,9 @@ import com.shadowcore.app.engine.ContainerManager
 import com.shadowcore.app.engine.ImageManager
 import com.shadowcore.app.engine.RuntimeCapabilityProbe
 import com.shadowcore.app.engine.RuntimeReadinessReport
+import com.shadowcore.app.engine.ShizukuManager
+import com.shadowcore.app.engine.avf.AvfPreflightChecker
+import com.shadowcore.app.engine.avf.AvfPreflightReport
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -30,6 +33,7 @@ data class VmDetailUiState(
     val diskUsageMb: Int = 0,
     val isImageReady: Boolean = false,
     val readiness: RuntimeReadinessReport? = null,
+    val preflightReport: AvfPreflightReport? = null,
     val showEditDialog: Boolean = false,
     val vmConfigPreview: String? = null,
     val clonedVeId: String? = null,
@@ -43,6 +47,7 @@ class VmDetailViewModel @Inject constructor(
     private val containerManager: ContainerManager,
     private val imageManager: ImageManager,
     private val runtimeProbe: RuntimeCapabilityProbe,
+    private val shizukuManager: ShizukuManager,
 ) : ViewModel() {
 
     private val veId: String = savedStateHandle["veId"] ?: ""
@@ -54,12 +59,26 @@ class VmDetailViewModel @Inject constructor(
             veRepository.getVeProfileById(veId).collect { profile ->
                 val isImgReady = profile != null && imageManager.isImageReady(profile.androidVersion.versionNumber)
                 val readiness = runCatching { runtimeProbe.probe() }.getOrNull()
+                val preflight = profile?.let { p ->
+                    val inspection = if (isImgReady) imageManager.inspectImage(p.androidVersion.versionNumber) else null
+                    val cfgText = runCatching {
+                        containerManager.getVmConfigFile(veId).takeIf { it.exists() }?.readText()
+                    }.getOrNull()
+                    AvfPreflightChecker.evaluate(
+                        profile = p,
+                        readiness = readiness,
+                        inspection = inspection,
+                        configJsonText = cfgText,
+                        isShizukuGranted = shizukuManager.isShizukuGranted.value,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         profile = profile,
                         isLoading = false,
                         isImageReady = isImgReady,
                         readiness = readiness,
+                        preflightReport = preflight,
                     )
                 }
                 if (profile != null) {
