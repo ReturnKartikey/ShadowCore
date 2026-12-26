@@ -151,10 +151,12 @@ class ImageManager @Inject constructor(
         version: String,
         uri: Uri,
         fileNameHint: String? = null,
+        expectedSha256: String? = null,
     ): Result<RootfsInspection> = withContext(Dispatchers.IO) {
         runCatching {
             val lowerName = fileNameHint.orEmpty().lowercase()
-            val isArchive = lowerName.endsWith(".tar.gz") || lowerName.endsWith(".tgz")
+            val isTarGz = lowerName.endsWith(".tar.gz") || lowerName.endsWith(".tgz")
+            val isImgGz = lowerName.endsWith(".img.gz") || lowerName.endsWith(".qcow2.gz")
             val isRawImage = lowerName.endsWith(".img") || lowerName.endsWith(".qcow2")
             val tempFile = File(context.cacheDir, "import_${version}_${System.currentTimeMillis()}.tmp")
 
@@ -169,22 +171,44 @@ class ImageManager @Inject constructor(
                     "Selected image file is empty."
                 }
 
+                val trimmedExpected = expectedSha256?.trim().orEmpty()
+                if (trimmedExpected.isNotEmpty()) {
+                    val actualHash = TarGzExtractor.computeSha256(tempFile)
+                    if (!actualHash.equals(trimmedExpected, ignoreCase = true)) {
+                        throw ImageVerificationException(
+                            "SHA-256 mismatch: expected=$trimmedExpected, actual=$actualHash"
+                        )
+                    }
+                }
+
                 val versionDir = File(imageDir, version)
+                val detected = DiskImageFormatDetector.detect(tempFile)
                 replaceDirectoryAtomically(versionDir) { stagingDir ->
                     when {
-                        isArchive || TarGzExtractor.isGzipFile(tempFile) -> {
+                        isImgGz -> {
+                            val targetName = if (lowerName.endsWith(".qcow2.gz")) "rootfs.qcow2" else "system.img"
+                            decompressGzipFile(tempFile, File(stagingDir, targetName))
+                        }
+                        isTarGz || detected == DiskImageFormat.GZIP_COMPRESSED -> {
                             val skipped = TarGzExtractor.extractTarGz(tempFile, stagingDir)
                             if (skipped.isNotEmpty()) {
                                 Log.w(TAG, "Skipped unsafe tar entries during import: $skipped")
                             }
                         }
-                        isRawImage -> {
-                            val targetName = if (lowerName.endsWith(".qcow2")) "rootfs.qcow2" else "system.img"
+                        isRawImage ||
+                            detected == DiskImageFormat.RAW_EXT4 ||
+                            detected == DiskImageFormat.QCOW2 ||
+                            detected == DiskImageFormat.ANDROID_SPARSE -> {
+                            val targetName = if (lowerName.endsWith(".qcow2") || detected == DiskImageFormat.QCOW2) {
+                                "rootfs.qcow2"
+                            } else {
+                                "system.img"
+                            }
                             tempFile.copyTo(File(stagingDir, targetName), overwrite = true)
                         }
                         else -> {
                             throw IllegalArgumentException(
-                                "Unsupported image format. Select a .tar.gz/.tgz rootfs archive or .img/.qcow2 disk image."
+                                "Unsupported image format (${detected.label}). Select a .tar.gz/.tgz rootfs, .img.gz/.qcow2.gz, or .img/.qcow2 disk image."
                             )
                         }
                     }
@@ -194,6 +218,14 @@ class ImageManager @Inject constructor(
                 RootfsValidator.inspect(versionDir)
             } finally {
                 tempFile.delete()
+            }
+        }
+    }
+
+    private fun decompressGzipFile(source: File, dest: File) {
+        java.util.zip.GZIPInputStream(source.inputStream().buffered(BUFFER_SIZE)).use { gzipIn ->
+            FileOutputStream(dest).use { output ->
+                gzipIn.copyTo(output, BUFFER_SIZE)
             }
         }
     }
