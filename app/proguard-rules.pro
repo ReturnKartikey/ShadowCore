@@ -18,6 +18,9 @@
 # --- Shizuku ---
 -keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
+-keep class com.shadowcore.app.engine.avf.AvfShellUserService { *; }
+-keep class com.shadowcore.app.engine.avf.IAvfShellService** { *; }
+-keep class com.shadowcore.app.engine.avf.IAvfOutputListener** { *; }
 
 # --- Optional BlackBox Engine (reflection safety) ---
 -keep class top.niunaijun.blackbox.** { *; }
