@@ -142,6 +142,77 @@ fun SettingsScreen(
                             Text("Guest ROMs")
                         }
                     }
+
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = viewModel::probeAvfViaShizuku,
+                            enabled = state.isShizukuGranted && !state.isProbingAvf,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (state.isProbingAvf) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(if (state.isProbingAvf) "Probing…" else "Probe AVF")
+                        }
+
+                        if (state.readinessReport?.hasManageVmPermission != true) {
+                            FilledTonalButton(
+                                onClick = viewModel::grantManageVmViaShizuku,
+                                enabled = state.isShizukuGranted && !state.isGrantingVmPermission,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (state.isGrantingVmPermission) "Granting…" else "Grant VM Perm")
+                            }
+                        }
+                    }
+
+                    state.liveAvfCapabilities?.let { caps ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text("LIVE SHIZUKU PROBE (${caps.privilegeLabel})", style = MaterialTheme.typography.labelSmall, color = VeRunning)
+                                Text(
+                                    "vm=${caps.vmBinaryExists} • kvm=${caps.kvmExists} • gunyah=${caps.gunyahExists} • gzvm=${caps.gzvmExists} • selinux=${caps.selinuxMode}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                )
+                                if (caps.vmCapabilityOutput.isNotBlank()) {
+                                    Text("vm capability: ${caps.vmCapabilityOutput}", fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                }
+                                if (caps.vmListOutput.isNotBlank()) {
+                                    Text("vm list: ${caps.vmListOutput}", fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                }
+                                if (state.runningAvfVmIds.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "Active PIDs: ${state.runningAvfVmIds.joinToString()}",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            color = VePaused,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = viewModel::stopAllAvfVms) {
+                                            Text("Stop All", color = VeError)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
